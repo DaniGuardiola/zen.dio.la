@@ -480,7 +480,19 @@ button {
   color: var(--ink);
 }
 
+/* Opening zen: the link itself breathes until zen answers. */
+#gate .opening {
+  animation: opening 1.8s ease-in-out infinite;
+}
+
+@keyframes opening {
+  50% {
+    opacity: 0.4;
+  }
+}
+
 #gate-body > #reaching {
+  animation: appear 0.8s ease;
   margin-top: 0.3rem;
   max-width: 22rem;
 }

@@ -140,7 +140,7 @@ const NOT_OPEN = `
 let watching: number | undefined;
 
 /** Keep looking for zen, and go in by itself once it answers. */
-function watch() {
+function watch(every = 2000) {
   clearInterval(watching);
   watching = setInterval(async () => {
     if ($("gate").hidden) return;
@@ -149,16 +149,14 @@ function watch() {
       clearInterval(watching);
       enter();
     }
-  }, 2000) as unknown as number;
+  }, every) as unknown as number;
 }
 
-/** Asking for zen: the browser may ask to reach it; say why, once. */
-function reaching() {
-  if (document.getElementById("reaching")) return;
-  $("gate-body").insertAdjacentHTML(
-    "beforeend",
-    `<p class="fine waiting" id="reaching">if your browser asks to reach devices on your network, allow it: that's how this page finds zen</p>`,
-  );
+/** Asking for zen: the browser may ask to reach it; say why, once. (`text` replaces it.) */
+function reaching(text = "if your browser asks to reach devices on your network, allow it: that's how this page finds zen") {
+  const note = document.getElementById("reaching");
+  if (note) return void (note.textContent = text);
+  $("gate-body").insertAdjacentHTML("beforeend", `<p class="fine" id="reaching">${text}</p>`);
 }
 
 /** The download has started: the button says so, and the page waits for zen. */
@@ -171,15 +169,25 @@ function downloaded() {
   watch();
 }
 
-/** "already installed? open it": the link opens zen; this screen stays and waits for it. */
+/** "open it" / "open zen": the link opens zen; this screen stays, says "opening", and waits.
+ * Only if it's taking a while does a hint come up (the usual case is in within a second or two). */
 let opening = 0;
-function openIt() {
+function openIt(e: Event) {
   const g = ++opening;
-  reaching();
-  watch();
+  const link = e.currentTarget as HTMLElement;
+  link.dataset.label ??= link.textContent ?? "";
+  link.textContent = "opening";
+  link.classList.add("opening");
+  watch(1000);
+  const still = () => g === opening && !$("gate").hidden;
+  setTimeout(async () => {
+    if (still() && !LOCAL && (await loopbackPermission()) !== "granted") reaching();
+  }, 3000);
   setTimeout(() => {
-    const note = document.getElementById("reaching");
-    if (g === opening && note && !$("gate").hidden) note.textContent = "zen hasn't answered yet. Is it installed?";
+    if (!still()) return;
+    link.textContent = link.dataset.label!;
+    link.classList.remove("opening");
+    reaching("zen hasn't answered yet. Is it installed?");
   }, 15000);
 }
 
