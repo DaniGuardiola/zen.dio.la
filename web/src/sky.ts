@@ -231,10 +231,10 @@ export class Sky {
       // Name, whispered once the view is seen through.
       if (s.target === 1 && s.name) {
         s.label += (1 - s.label) * (1 - Math.exp(-dt * 0.4));
-        ctx.fillStyle = `rgba(233,228,216,${(this.open ? 0.3 : 0.42) * s.label * (1 - sil)})`;
-        ctx.font = "italic 300 13px 'Cormorant Garamond', Georgia, serif";
+        ctx.fillStyle = `rgba(233,228,216,${(this.open ? 0.62 : 0.7) * s.label * (1 - sil)})`;
+        ctx.font = "italic 400 16px 'Cormorant Garamond', Georgia, serif";
         ctx.textAlign = "center";
-        ctx.fillText(s.name, x, y + 20);
+        ctx.fillText(s.name, x, y + 22);
       }
     }
 
