@@ -555,7 +555,7 @@ function preflight(h: Health) {
     }
   };
   const ROOMS = [
-    { id: "path", name: "walk the path", tip: "He takes apart what you hold to be true, one view at a time. Each one seen through becomes a star. It ends in silence." },
+    { id: "path", name: "walk the path", tip: "Start here, if you're new. One step after another, as far as it goes." },
     { id: "open", name: "talk", tip: "Talk about anything, for as long as you like. He remembers you from one visit to the next." },
   ];
   function draw() {
