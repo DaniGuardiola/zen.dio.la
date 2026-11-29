@@ -282,6 +282,19 @@ function recall(s: OpenState, q: string, current: string) {
 
 const theme = z.enum(THEMES);
 
+// Habits the prompt alone doesn't break: caught after each reply, and mentioned to the monk quietly.
+const HOUR = /\b(tonight|this hour|so late|up late|this late|midnight|in the morning|\d{1,2} ?(am|pm|o'clock)|past (one|two|three|four|five))\b/i;
+const PERMIT = /\b(don't (need|have) to|doesn't have to|no need to|as long as you like|nobody (here )?(is going to|will) tell you)\b/i;
+const SWAP: Record<string, string> = { i: "you", me: "you", my: "your", mine: "yours", "i'm": "you're", "i've": "you've", "i'd": "you'd", am: "are", myself: "yourself" };
+const toks = (t: string, swap = false) => (t.toLowerCase().match(/[a-z']+/g) ?? []).map((w) => (swap ? (SWAP[w] ?? w) : w));
+/** Does the reply repeat a run of n of their words (their "I" heard as "you")? */
+function echoes(reply: string, theirs: string, n = 5) {
+  const a = toks(reply);
+  const b = ` ${toks(theirs, true).join(" ")} `;
+  for (let i = 0; i + n <= a.length; i++) if (b.includes(` ${a.slice(i, i + n).join(" ")} `)) return true;
+  return false;
+}
+
 export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPath?: Sitting; prepare?: () => Promise<void> } = {}): Room {
   const touch = () => {
     v.last = new Date().toISOString();
@@ -292,12 +305,37 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
   let parted = false;
   let helpShown = false;
   let sitTurn = -1;
+  let savedTurn = -1;
+  let hourNamed = v.transcript.some((l) => l.who === "monk" && HOUR.test(l.text));
+  let permitted = false;
+  let nudged = false;
+  let echoed = false;
   return {
     kind: "open",
     prompt: OPEN_PROMPT,
     conv: v,
     preSpeech: new Set(["search_library", "recall_past", "ring_bell", "show_help_lines"]),
     save: touch,
+    after: (reply) => {
+      const notes: string[] = [];
+      const theirs = v.transcript.filter((l) => l.who === "you").at(-1)?.text ?? "";
+      const echo = !!theirs && echoes(reply, theirs);
+      if (echo && echoed) notes.push("[Twice now you've said their words back. Not this time: answer, ask, or say a plain thing of your own.]");
+      echoed = echo;
+      if (HOUR.test(reply)) {
+        if (hourNamed) notes.push("[You named the hour again. Leave it alone now.]");
+        hourNamed = true;
+      }
+      if (PERMIT.test(reply)) {
+        if (permitted) notes.push("[That was a second permission or reassurance. No more this visit.]");
+        permitted = true;
+      }
+      if (!nudged && !helpShown && visitorTurns() >= 5 && !s.memories.some((m) => m.visit === v.id)) {
+        nudged = true;
+        notes.push("[Nothing kept yet this visit. If there is one thing they'd be glad you remembered, what they're working through or how they want to be met, save it after you speak; if not, leave it.]");
+      }
+      if (notes.length) (v.notes ??= []).push(...notes);
+    },
     snapshot: () => ({ memories: s.memories.map((m) => m.id), stars: s.stars.map((x) => x.id) }),
     opening: async () => {
       if (!v.sessionId) {
@@ -368,7 +406,11 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
               note = note.trim();
               if (note.length > 160) return text(`Too long. One short line, at most 160 characters. ${DONE}`);
               if (kind === "working-on" && !theme) return text("Give working-on memories a theme.");
-              if (/\b\d{1,2}\s?(am|pm)\b|\b(ago|tonight|last (night|week|month))\b/i.test(note))
+              if (savedTurn === visitorTurns() && !replaces) return text(`Already saved one this turn. ${DONE}`);
+              if (sitTurn === visitorTurns()) return text(`Save it after the sit, on a later turn. ${DONE}`);
+              if (/\b(friend (said|told|suggested)|came because|found (you|this|the room)|recommended)\b/i.test(note))
+                return text(`Leave out how they found you; the note keeps that. Say what they're working through. ${DONE}`);
+              if (/\b\d{1,2}\s?(am|pm)\b|\b(ago|tonight|yesterday|recently|(last|this) (night|week|month|year|spring|summer|autumn|fall|winter))\b/i.test(note))
                 return text(`No times in a note ("3am", "four months ago", "tonight"); it keeps when it was saved. Say it again without them.`);
               const old = replaces ? s.memories.find((m) => m.id === replaces) : undefined;
               // The same thing again: update it rather than keep two.
@@ -381,6 +423,7 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
               if (kind === "working-on") m.pos = old?.pos ?? place(s, theme!, m.id);
               s.memories = old ? s.memories.map((x) => (x === old ? m : x)) : [...s.memories, m];
               touch();
+              savedTurn = visitorTurns();
               emit({ type: "remembered", memory: m });
               return text(`Remembered.\n${memoryNote(s)}\n\n${DONE}`);
             },

@@ -42,6 +42,8 @@ export interface Room {
   save(): void;
   /** A hidden first message for a new conversation, if any. */
   opening(): Promise<string | undefined>;
+  /** After each finished reply: a chance to leave quiet notes for the visitor's next turn. */
+  after?(reply: string): void;
 }
 
 /** Minds the visitor can choose from. The first is the default. */
@@ -201,6 +203,7 @@ export class Monk {
         s.resumeAt = undefined;
       }
       s.transcript.push({ who: "monk", text: t });
+      this.room.after?.(t);
       if (this.lastEntry && s.sessionId)
         s.checkpoints.push({ lines: s.transcript.length, session: s.sessionId, at: this.lastEntry, ...this.room.snapshot() });
       this.room.save();
