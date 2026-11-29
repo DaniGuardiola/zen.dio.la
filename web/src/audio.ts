@@ -17,14 +17,15 @@ export class Player {
   private out: GainNode;
   private cursor = 0; // when the next chunk starts, in ctx time
   playing = false;
-  /** His voice is sounding now: from the first word to the last queued one (plus a moment
-   * for the room to go quiet), not through the pause after it. What the companion is told:
-   * a word said in that pause is an answer, not an echo or an interruption. */
+  /** His voice is sounding now: up to the last queued word (plus a moment for the room to
+   * go quiet), not through the pause after it. Speech that starts after that can't be the
+   * echo of his voice: it's the visitor answering. */
   private voiced = false;
 
   constructor(
     private onAudible: (on: boolean) => void,
     private onWord: (heardSoFar: string) => void,
+    private onVoiced: (on: boolean) => void = () => {},
   ) {
     this.out = audio().createGain();
     this.out.connect(voiceBus());
@@ -47,14 +48,17 @@ export class Player {
     chunk.src = src;
     this.cursor = t + buf.duration + 0.04; // pauses are already in the audio
     this.queue.push(chunk);
-    this.playing = true;
+    if (!this.playing) {
+      this.playing = true;
+      this.onAudible(true);
+    }
     this.setVoiced(true);
   }
 
   private setVoiced(on: boolean) {
     if (on === this.voiced) return;
     this.voiced = on;
-    this.onAudible(on);
+    this.onVoiced(on);
   }
 
   /** What is reaching the ears now: the context clock runs ahead of the speakers. */
@@ -107,8 +111,11 @@ export class Player {
     this.played = [];
     this.cursor = 0;
     this.duck(false);
-    this.playing = false;
     this.setVoiced(false);
+    if (this.playing) {
+      this.playing = false;
+      this.onAudible(false);
+    }
     return heard;
   }
 
@@ -126,7 +133,10 @@ export class Player {
     const t = audio().currentTime;
     while (this.queue.length && t >= this.queue[0]!.start! + this.queue[0]!.buffer.duration) this.played.push(this.queue.shift()!);
     if (this.playing) this.onWord(this.speaking());
-    if (this.playing && !this.queue.length && t > this.cursor - 0.1) this.playing = false;
+    if (this.playing && !this.queue.length && t > this.cursor - 0.1) {
+      this.playing = false;
+      this.onAudible(false);
+    }
     const last = this.queue[this.queue.length - 1];
     const lastWord = last?.start !== undefined ? last.start + (last.words[last.words.length - 1]?.e ?? last.buffer.duration) : 0;
     if (this.voiced && this.now() > lastWord + 0.3) this.setVoiced(false);

@@ -45,6 +45,7 @@ const player = new Player(
   (heard) => {
     if (voiceOn) reveal(Math.max(shown, heardToChars(heard)));
   },
+  (on) => send({ type: "voiced", on }),
 );
 
 const store = {
