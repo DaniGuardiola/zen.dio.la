@@ -14,7 +14,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync
 import { join } from "node:path";
 import { z } from "zod";
 import { DATA_DIR, type Line, type Sitting } from "./state.ts";
-import { DONE, ownWords, text, type MonkEvent, type Room } from "./monk.ts";
+import { DONE, ownWords, text, type Monk, type MonkEvent, type Room } from "./monk.ts";
 import { OPEN_PROMPT } from "./prompt-open.ts";
 import { formatTeaching, searchLibrary } from "./library.ts";
 import { byId } from "./curriculum.ts";
@@ -287,6 +287,15 @@ const HOUR = /\b(tonight|this hour|so late|up late|this late|midnight|in the mor
 const PERMIT = /\b(don't (need|have) to|doesn't have to|no need to|as long as you like|nobody (here )?(is going to|will) tell you)\b/i;
 const SWAP: Record<string, string> = { i: "you", me: "you", my: "your", mine: "yours", "i'm": "you're", "i've": "you've", "i'd": "you'd", am: "are", myself: "yourself" };
 const toks = (t: string, swap = false) => (t.toLowerCase().match(/[a-z']+/g) ?? []).map((w) => (swap ? (SWAP[w] ?? w) : w));
+const STOP = new Set("the a an and or but so of to in on at for with it its it's is was be that this then just you your you're he she they his her them their what how who".split(" "));
+/** A statement (not a question) that opens by naming back two or more of their words. */
+function opensWithTheirs(reply: string, theirs: string) {
+  const first = reply.trim().split(/(?<=[.?!])\s/)[0] ?? "";
+  if (first.endsWith("?")) return false;
+  const said = new Set(toks(theirs, true).filter((w) => !STOP.has(w)));
+  return toks(first.split(/[,;:]/)[0] ?? "").filter((w) => !STOP.has(w) && said.has(w)).length >= 2;
+}
+
 /** Does the reply repeat a run of n of their words (their "I" heard as "you")? */
 function echoes(reply: string, theirs: string, n = 5) {
   const a = toks(reply);
@@ -319,11 +328,11 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
     after: (reply) => {
       const notes: string[] = [];
       const theirs = v.transcript.filter((l) => l.who === "you").at(-1)?.text ?? "";
-      const echo = !!theirs && echoes(reply, theirs);
+      const echo = !!theirs && (echoes(reply, theirs) || opensWithTheirs(reply, theirs));
       if (echo && echoed) notes.push("[Twice now you've said their words back. Not this time: answer, ask, or say a plain thing of your own.]");
       echoed = echo;
       if (HOUR.test(reply)) {
-        if (hourNamed) notes.push("[You named the hour again. Leave it alone now.]");
+        notes.push(hourNamed ? "[You named the hour again. Leave it alone now.]" : "[You've named the hour; it's spent for this visit, even if they say it.]");
         hourNamed = true;
       }
       if (PERMIT.test(reply)) {
@@ -348,7 +357,7 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
       if (opts.fromPath?.silence && !v.transcript.length) return openingNote(s, v, opts);
       return away > 20 * 60_000 ? `[the visitor sits down again, after ${ago(away)} away]` : undefined;
     },
-    tools: (emit: (e: MonkEvent) => void) =>
+    tools: (emit: (e: MonkEvent) => void, monk: Monk) =>
       createSdkMcpServer({
         name: "zen",
         version: "0.2.0",
@@ -376,6 +385,7 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
             "A bell sounds in the room. Call it before you speak, then say almost nothing (perhaps 'Who heard that?'). At most once a visit.",
             {},
             async () => {
+              if (monk.started) return text("Too late: they've heard your words. The bell comes before you speak, or not at all. " + DONE);
               if (v.bell) return text("The bell has already rung this visit. Just speak.");
               v.bell = true;
               touch();
@@ -407,6 +417,8 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
               if (note.length > 160) return text(`Too long. One short line, at most 160 characters. ${DONE}`);
               if (kind === "working-on" && !theme) return text("Give working-on memories a theme.");
               if (savedTurn === visitorTurns() && !replaces) return text(`Already saved one this turn. ${DONE}`);
+              if (!replaces && visitorTurns() < 4 && !s.memories.length)
+                return text(`Too early: wait until what they're working through is clear, then say it from their side. ${DONE}`);
               if (sitTurn === visitorTurns()) return text(`Save it after the sit, on a later turn. ${DONE}`);
               if (/\b(friend (said|told|suggested)|came because|found (you|this|the room)|recommended)\b/i.test(note))
                 return text(`Leave out how they found you; the note keeps that. Say what they're working through. ${DONE}`);

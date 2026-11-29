@@ -168,11 +168,21 @@ export class Monk {
             this.emit({ type: "said", turn: this.turn });
           }
         } else if (ev.type === "content_block_delta" && ev.delta.type === "text_delta" && !this.spoken) {
+          // A tool call written out as words (it happens): never speak it, nor anything after it.
+          let d = ev.delta.text;
+          const cut = d.indexOf("<");
+          if (cut >= 0) d = d.slice(0, cut);
           // Separate text blocks around tool calls with a space so words don't fuse.
-          const t = this.reply && !/\s$/.test(this.reply) && this.blockStart ? " " + ev.delta.text : ev.delta.text;
+          const t = this.reply && !/\s$/.test(this.reply) && this.blockStart ? " " + d : d;
           this.blockStart = false;
-          this.reply += t;
-          this.emit({ type: "delta", turn: this.turn, text: t });
+          if (t) {
+            this.reply += t;
+            this.emit({ type: "delta", turn: this.turn, text: t });
+          }
+          if (cut >= 0 && this.reply.trim()) {
+            this.spoken = true;
+            this.emit({ type: "said", turn: this.turn });
+          }
         }
       } else if (m.type === "result") {
         if (this.interrupting) {
@@ -188,6 +198,10 @@ export class Monk {
   private lastEntry?: string;
   /** The reply for this turn is complete; only bookkeeping follows. */
   private spoken = false;
+  /** Has the visitor begun to hear this turn's reply? */
+  get started() {
+    return this.spoken || !!this.reply.trim();
+  }
   /** Set while waiting for the SDK to close out an interrupted turn. */
   private interrupting?: () => void;
 
