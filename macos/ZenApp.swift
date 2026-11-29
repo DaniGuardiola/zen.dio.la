@@ -6,7 +6,6 @@ import AppKit
 import ServiceManagement
 
 let siteURL = URL(string: "https://zen.dio.la")!
-let latestDMG = URL(string: "https://github.com/DaniGuardiola/zen.dio.la/releases/latest/download/zen.dmg")!
 let latestRelease = URL(string: "https://api.github.com/repos/DaniGuardiola/zen.dio.la/releases/latest")!
 let port = Int(ProcessInfo.processInfo.environment["ZEN_PORT"] ?? "") ?? 47470
 let logURL = URL(fileURLWithPath: "\(NSHomeDirectory())/Library/Logs/zen/companion.log")
@@ -418,7 +417,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
-    @objc func getUpdate() { NSWorkspace.shared.open(latestDMG) }
+    /// The room updates zen (a button and a progress bar, before going in): open it.
+    @objc func getUpdate() { openSite() }
 
     // MARK: moving to Applications
 

@@ -19,6 +19,7 @@ import {
   type OpenState, type Visit,
 } from "./open.ts";
 import { scrub, summarizeAll } from "./summarize.ts";
+import { canUpdate, startUpdate, updateState } from "./update.ts";
 import pkg from "../package.json" with { type: "json" };
 
 const PORT = Number(process.env.ZEN_PORT ?? 47470);
@@ -31,6 +32,8 @@ const ALLOWED = [
   `http://127.0.0.1:${PORT}`,
   `http://localhost:${PORT}`,
 ];
+
+const HOSTS = [`127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`];
 
 const cors = (origin: string | null): Record<string, string> =>
   origin && ALLOWED.includes(origin)
@@ -202,6 +205,9 @@ const server = Bun.serve<Conn>({
   port: PORT,
   async fetch(req, srv) {
     const url = new URL(req.url);
+    // Only ever reached as ourselves: a page that rebinds its own name to this address
+    // (DNS rebinding) would otherwise count as same-origin.
+    if (!HOSTS.includes(req.headers.get("host") ?? "")) return new Response("forbidden", { status: 403 });
     const origin = req.headers.get("origin");
     if (req.method === "OPTIONS") return new Response(null, { headers: cors(origin) });
 
@@ -217,6 +223,7 @@ const server = Bun.serve<Conn>({
           voices: voices(),
           defaultVoice: DEFAULT_VOICE,
           install: INSTALL,
+          updates: canUpdate(), // can replace itself with a newer zen (POST /update)
           watched: Date.now() - watchedAt < 8000,
           sitting: { lines: sitting.transcript.length, lights: sitting.order.length, silence: sitting.silence },
           open: { visits: open.visits.filter((v) => v.lines > 0).length, lights: open.stars.length, last: open.visits.at(-1)?.last },
@@ -307,9 +314,23 @@ const server = Bun.serve<Conn>({
       return Response.json({ ok: true }, { headers: cors(origin) });
     }
 
+    // Updating: the page asks (POST), then watches how it goes (GET) until the new zen answers.
+    if (url.pathname === "/update" && req.method === "GET") {
+      if (!ours(req, origin)) return new Response("forbidden", { status: 403 });
+      return Response.json(updateState(), { headers: cors(origin) });
+    }
     if (url.pathname === "/update" && req.method === "POST") {
-      if (!origin || !ALLOWED.includes(origin)) return new Response("forbidden", { status: 403 });
-      // Only Homebrew installs can update themselves; the app is updated by downloading it again.
+      if (!ours(req, origin)) return new Response("forbidden", { status: 403 });
+      if (INSTALL === "app") {
+        if (!canUpdate()) return Response.json({ state: "error", message: "this zen can't replace itself" }, { status: 409, headers: cors(origin) });
+        const r = startUpdate({
+          force: url.searchParams.has("force"), // pressed, not the automatic way in
+          busy: () => !!active, // someone in the room in another window
+          beforeRestart: () => active && stopMonk(active),
+        });
+        return Response.json(r, { status: r.ok ? 200 : 409, headers: cors(origin) });
+      }
+      // The old Homebrew formula: upgrade, then let launchd restart us.
       if (INSTALL !== "brew") return Response.json({ ok: false, install: INSTALL }, { status: 409, headers: cors(origin) });
       // Homebrew installs: upgrade, then let launchd restart us.
       Bun.spawn(["/bin/sh", "-c", "brew upgrade daniguardiola/tap/zen && brew services restart daniguardiola/tap/zen"], {

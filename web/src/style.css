@@ -962,6 +962,49 @@ body.voice #say:focus-within #words::placeholder {
   min-height: 1.4em;
 }
 
+/* Updating zen: the same thin bar, and the choice to never be asked again. */
+#gate .bar {
+  width: min(16rem, 70vw);
+  height: 1px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+#gate .bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--dim);
+  transition: width 0.4s linear;
+}
+
+#gate label.auto {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+  color: var(--soft);
+  font-size: 0.95rem;
+  font-style: italic;
+  cursor: pointer;
+}
+
+#gate label.auto input {
+  width: 0.85rem;
+  height: 0.85rem;
+  margin: 0;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+#gate code.inline {
+  display: inline;
+  margin: 0;
+  padding: 0.1rem 0.4rem;
+  font-size: 0.8rem;
+  font-style: normal;
+}
+
 #pf-bar {
   width: min(16rem, 70vw);
   height: 1px;

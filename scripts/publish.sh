@@ -9,6 +9,11 @@ notes=${1:-"zen $version"}
 sha=$(awk '$2 == "zen.dmg" { print $1 }' dist/SHA256SUMS)
 [ -n "$sha" ] || { echo "dist/ has no zen.dmg; run scripts/release.sh first" >&2; exit 1; }
 
+# zens update themselves to whatever the latest release holds: it must be this version.
+built=$(plutil -extract CFBundleShortVersionString raw dist/zen.dio.la.app/Contents/Info.plist)
+[ "$built" = "$version" ] || { echo "dist/ holds zen $built, not $version; run scripts/release.sh first" >&2; exit 1; }
+
+# (gh makes it a draft until both files are up, then publishes it.)
 gh release create "v$version" dist/zen.dmg dist/SHA256SUMS \
   --repo DaniGuardiola/zen.dio.la --title "zen $version" \
   --notes "$notes

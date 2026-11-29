@@ -15,6 +15,8 @@ cask "zen-dio-la" do
     strategy :github_latest
   end
 
+  # zen updates itself (the room offers it on the way in), so `brew upgrade` leaves it be.
+  auto_updates true
   depends_on arch: :arm64
   depends_on macos: :ventura # this form means Ventura or newer
 

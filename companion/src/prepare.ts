@@ -88,7 +88,7 @@ export function stopFetch() {
 /** Run speech/fetch.py, showing its progress; resolves with its last word. */
 async function fetchModels(py: string): Promise<{ ok?: boolean; error?: string; stalled?: boolean }> {
   const fetch = (fetcher = Bun.spawn([py, join(speechDir, "fetch.py")], {
-    env: { ...process.env, VIRTUAL_ENV: join(py, "..", ".."), HF_HUB_DISABLE_PROGRESS_BARS: "1" },
+    env: { ...process.env, VIRTUAL_ENV: join(py, "..", ".."), PYTHONPYCACHEPREFIX: join(DATA_DIR, "pycache"), HF_HUB_DISABLE_PROGRESS_BARS: "1" },
     stdout: "pipe",
     stderr: "inherit",
   }));

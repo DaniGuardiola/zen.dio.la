@@ -107,6 +107,8 @@ export async function ensureSidecar(status: (s: string) => void = () => {}): Pro
       env: {
         ...process.env,
         VIRTUAL_ENV: join(py, "..", ".."),
+        // Python's caches go with our data, never into the app (a changed app is a "damaged" one).
+        PYTHONPYCACHEPREFIX: join(DATA_DIR, "pycache"),
         ZEN_DATA_DIR: DATA_DIR,
         TOKENIZERS_PARALLELISM: "false",
         HF_HUB_DISABLE_PROGRESS_BARS: "1",

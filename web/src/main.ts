@@ -3,9 +3,9 @@ import { Player, startMic, bell, audio } from "./audio.ts";
 import { startAmbience, stopAmbience, setPresent } from "./fx.ts";
 import { mountControls } from "./controls.ts";
 
-/** Companion versions this page can talk to, and the newest one released. */
+/** Companion versions this page can talk to. (The newest one released is asked of GitHub:
+ * an older zen is updated before going in.) */
 const MIN_COMPANION = "0.1.0";
-const LATEST_COMPANION = "0.5.1";
 /** The open room needs a companion that has one. */
 const OPEN_COMPANION = "0.5.0";
 const DMG = "https://github.com/DaniGuardiola/zen.dio.la/releases/latest/download/zen.dmg";
@@ -75,6 +75,7 @@ type Choice = { id: string; name: string; note: string };
 type Health = {
   version: string;
   install?: "brew" | "app" | "dev";
+  updates?: boolean; // can replace itself with the newest zen (POST /update)
   sitting?: { lines: number; lights: number; silence: boolean };
   open?: { visits: number; lights: number; last?: string };
   models?: Choice[];
@@ -243,8 +244,196 @@ async function enter() {
     } else gate(`<p>Your zen app (${h.version}) is too old for this room. Download the new one and replace it in Applications.</p><a class="primary" href="${DMG}">download zen</a>`, false);
     return;
   }
-  if (cmp(h.version, LATEST_COMPANION) < 0) console.info(`zen ${LATEST_COMPANION} is available (you have ${h.version})`);
+  const newest = h.install === "dev" ? undefined : await latestZen();
+  if (newest && cmp(h.version, newest) < 0 && skipped() !== newest) return offerUpdate(h, newest);
   preflight(h);
+}
+
+// --- updating zen -------------------------------------------------------------------
+// A zen older than the newest release is updated on the way in: one button (or, if they
+// chose so, straight away), a bar while it downloads, and the room opens by itself once
+// the new zen answers. A zen that can't replace itself is downloaded again. "Not now"
+// always goes in as it is.
+
+const session = {
+  get: (k: string) => {
+    try {
+      return sessionStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set: (k: string, v: string) => {
+    try {
+      sessionStorage.setItem(k, v);
+    } catch {}
+  },
+};
+
+/** The newest zen released, asked of GitHub (remembered for 10 minutes; a failure for 2). */
+async function latestZen(): Promise<string | undefined> {
+  try {
+    const c = JSON.parse(session.get("zen:latest") ?? "null") as { v?: string; at: number } | null;
+    if (c && Date.now() - c.at < (c.v ? 10 : 2) * 60_000) return c.v;
+  } catch {}
+  let v: string | undefined;
+  try {
+    const r = await fetch("https://api.github.com/repos/DaniGuardiola/zen.dio.la/releases/latest", { signal: AbortSignal.timeout(5000) });
+    v = r.ok ? ((await r.json()) as { tag_name?: string }).tag_name?.replace(/^v/, "") : undefined;
+  } catch {}
+  session.set("zen:latest", JSON.stringify({ v, at: Date.now() }));
+  return v;
+}
+
+const skipped = () => session.get("zen:skip");
+const autoUpdate = () => loadPrefs().autoUpdate === true;
+const AUTO = `<label class="auto"><input type="checkbox" id="auto-update"> update automatically from now on</label>`;
+const NOT_NOW = `<button type="button" class="link" id="not-now">not now</button>`;
+
+/** Wire up what an update screen may have: the checkbox, and "not now". */
+function updateControls(h: Health, v: string) {
+  const box = document.getElementById("auto-update") as HTMLInputElement | null;
+  if (box) {
+    box.checked = autoUpdate();
+    box.onchange = () => savePrefs({ ...loadPrefs(), autoUpdate: box.checked });
+  }
+  const skip = document.getElementById("not-now");
+  if (skip)
+    skip.onclick = () => {
+      updating++;
+      session.set("zen:skip", v);
+      preflight(h);
+    };
+}
+
+function offerUpdate(h: Health, v: string, note = ""): void {
+  updating++;
+  if (h.updates && autoUpdate() && !note) return void runUpdate(h, v, false);
+  if (h.updates) {
+    gate(`
+      <p>A new zen is here.</p>
+      <button class="primary" id="update">update to ${v}</button>
+      ${note ? `<p class="fine">${note}</p>` : ""}
+      ${AUTO}
+      ${NOT_NOW}`);
+    $("update").onclick = () => runUpdate(h, v, true);
+  } else if (h.install === "brew") {
+    // The old Homebrew formula: it moved to a cask (the app).
+    gate(`
+      <p>A new zen is here. It's an app now; in Terminal:</p>
+      <code>brew services stop zen; brew uninstall zen; brew install --cask daniguardiola/tap/zen-dio-la</code>
+      <p class="fine">then open zen from Applications</p>
+      ${NOT_NOW}`);
+    untilUpdated(v, 3000);
+  } else {
+    // This zen can't replace itself (older ones, or one in a folder it can't write to).
+    gate(`
+      <p>A new zen is here.</p>
+      <a class="primary" href="${DMG}">download zen ${v}</a>
+      <p class="fine">quit zen from the menu bar, drag the new one into Applications in its place, and open it</p>
+      <p class="fine">or with Homebrew: <code class="inline">brew upgrade --cask zen-dio-la</code></p>
+      ${NOT_NOW}`);
+    untilUpdated(v, 3000);
+  }
+  updateControls(h, v);
+}
+
+/** Look for the new zen now and then; go in once it answers. */
+let updating = 0;
+function untilUpdated(v: string, every: number) {
+  const g = updating;
+  const look = async () => {
+    if (g !== updating) return;
+    const h = await health(true);
+    if (g !== updating) return;
+    if (h && cmp(h.version, v) >= 0) return enter();
+    setTimeout(look, every);
+  };
+  setTimeout(look, every);
+}
+
+const UPDATE_WORDS: Record<string, string> = {
+  downloading: "downloading",
+  checking: "checking it",
+  installing: "putting it in place",
+  restarting: "opening the new zen",
+};
+
+type UpdateStatus = { state: string; done?: number; total?: number; message?: string };
+
+/** `pressed`: they pressed update (rather than the automatic way in, which waits if zen is
+ * open in another window). */
+async function runUpdate(h: Health, v: string, pressed: boolean): Promise<void> {
+  const g = ++updating;
+  gate(`
+    <p>Updating zen to ${v}.</p>
+    <p class="fine" id="up-status">starting</p>
+    <div class="bar" id="up-bar"><i></i></div>
+    ${AUTO}`);
+  updateControls(h, v);
+  const status = $("up-status");
+  const bar = $("up-bar");
+  const fill = bar.firstElementChild as HTMLElement;
+  const failed = (why: string, openIt = false) => {
+    if (g !== updating) return;
+    updating++;
+    gate(
+      openIt
+        ? `<p>The new zen is in place, but didn't open by itself.</p>
+           <a class="primary" href="zen://open">open zen</a>
+           ${NOT_NOW}`
+        : `<p>zen couldn't update itself: ${why}.</p>
+           <button class="primary" id="update">try again</button>
+           <a class="quiet" href="${DMG}">or download zen ${v}</a>
+           ${NOT_NOW}`,
+    );
+    document.getElementById("update")?.addEventListener("click", () => runUpdate(h, v, true));
+    updateControls(h, v);
+    if (openIt) untilUpdated(v, 2000);
+  };
+  const res = await fetch(`${COMPANION}/update${pressed ? "?force" : ""}`, { method: "POST", targetAddressSpace: "loopback" } as RequestInit).catch(
+    () => undefined,
+  );
+  if (g !== updating) return;
+  if (!res) return failed("zen didn't answer");
+  if (!res.ok) {
+    const why = ((await res.json().catch(() => ({}))) as UpdateStatus).message ?? "it was refused";
+    // Open in another window: ask, rather than pull the room out from under it.
+    if (!pressed && /another window/.test(why)) return offerUpdate(h, v, "zen is open in another window: updating restarts it");
+    return failed(why);
+  }
+  let gone = 0; // looks with no answer: the old zen has quit and the new one is starting
+  const look = async () => {
+    if (g !== updating) return;
+    const st = await fetch(`${COMPANION}/update`, { targetAddressSpace: "loopback" } as RequestInit)
+      .then((x) => (x.ok ? (x.json() as Promise<UpdateStatus>) : undefined))
+      .catch(() => undefined);
+    if (g !== updating) return;
+    if (!st) {
+      const now = await health(true);
+      if (g !== updating) return;
+      if (now && cmp(now.version, v) >= 0) return enter();
+      if (now) return failed("it stopped partway"); // the old zen answers, but not about the update
+      if (++gone > 120) return failed("", true); // a minute and no zen: it needs opening
+      status.textContent = UPDATE_WORDS.restarting!;
+      return setTimeout(look, 500);
+    }
+    gone = 0;
+    if (st.state === "error") return failed(st.message ?? "something went wrong");
+    if (st.state === "idle") {
+      const now = await health(true);
+      if (now && cmp(now.version, v) >= 0) return enter();
+      return failed("it didn't start");
+    }
+    const mb = (n: number) => (n / 1e6).toFixed(0);
+    status.textContent =
+      st.state === "downloading" && st.total ? `downloading · ${mb(st.done ?? 0)} of ${mb(st.total)} MB` : (UPDATE_WORDS[st.state] ?? st.state);
+    const pct = st.state === "downloading" ? (st.total ? (100 * (st.done ?? 0)) / st.total : 5) : 100;
+    fill.style.width = `${Math.min(100, pct).toFixed(1)}%`;
+    bar.classList.toggle("waiting", st.state !== "downloading");
+    setTimeout(look, 400);
+  };
+  look();
 }
 
 // --- preflight --------------------------------------------------------------------
@@ -252,7 +441,7 @@ async function enter() {
 // microphone) on a dark, quiet screen, then offers one thing: sit. The other room, and
 // writing instead of speaking, wait quietly underneath.
 
-type Prefs = { mode: "speak" | "write"; room?: Room; model?: string; voice?: string };
+type Prefs = { mode: "speak" | "write"; room?: Room; model?: string; voice?: string; autoUpdate?: boolean };
 
 function loadPrefs(): Prefs {
   try {
@@ -1118,8 +1307,24 @@ function renderLog() {
     savePrefs({ ...loadPrefs(), model: id });
     switchRoom(room); // the same conversation, with another mind
   });
+  // How a new zen comes in: by itself on the way in, or with a button to press.
+  const updates = companion?.updates
+    ? choices(
+        "updates",
+        [
+          { id: "auto", name: "automatic", note: "a new zen is put in place by itself when you come in" },
+          { id: "ask", name: "ask first", note: "a new zen waits for you to press update" },
+        ],
+        p.autoUpdate ? "auto" : "ask",
+        (id) => {
+          savePrefs({ ...loadPrefs(), autoUpdate: id === "auto" });
+          renderLog();
+        },
+      )
+    : undefined;
   if (voice) settings.append(voice);
   if (mind) settings.append(mind);
+  if (updates) settings.append(updates);
   if (settings.childElementCount) linesEl.append(settings);
 
   if (room === "open") {
