@@ -233,6 +233,8 @@ class Session:
         self.vad = vad_model.vad_session()
         self.frame = vad_model.vad_info.frame_samples
         self.stream = None  # live ASR stream while the visitor is speaking
+        self.seg: list[np.ndarray] = []  # the audio of this stretch of speech, for a second listen
+        self.seg_len = 0  # ...in samples; only short stretches are kept (see listen_again)
         self.recent = np.zeros(0, dtype=np.float32)  # pre-roll for the start of speech
         self.speech_run = 0  # consecutive speech frames
         self.quiet_run = 0  # consecutive silent frames while speaking
@@ -265,10 +267,15 @@ class Session:
                 self.stream = self.asr.stream(family=STREAM)
                 self.stream.__enter__()
                 self.stream.feed(self.recent.copy())
+                self.seg = [self.recent.copy()]
+                self.seg_len = len(self.recent)
                 self.quiet_run = 0
                 self.send({"type": "stt", "kind": "start", "text": self.joined(), "utt": self.utt_id})
             return
         self.stream.feed(pcm)
+        if self.seg_len < 8 * 16000:  # a second listen is only for short stretches
+            self.seg.append(pcm)
+            self.seg_len += len(pcm)
         t = self.stream.text()
         live = (t.committed + t.tentative).strip()
         if live and self.joined(live) != self.shown:
@@ -286,11 +293,38 @@ class Session:
             self.stream.__exit__(None, None, None)
             self.stream = None
             self.speech_run = 0
+        text = self.listen_again(text)
         if text:
             self.utt_text = self.joined(text)
         if self.utt_text:
             self.shown = self.utt_text
             self.send({"type": "stt", "kind": "final", "text": self.utt_text, "utt": self.utt_id})
+
+    def listen_again(self, streamed: str) -> str:
+        """Streaming hears a short stretch badly: "you" comes out as "U", "it's me" as "it's
+        the". When it heard one or two words, hear the stretch again whole (a few tens of ms)
+        and take that. Not when it heard nothing: heard whole, a "hmm" can come out "Okay".
+        Not long ones either: they stream fine, and keep their own ending, which the
+        companion reads to tell a finished sentence from a pause."""
+        short = 0 < self.seg_len < 8 * 16000  # longer ones weren't kept whole
+        audio, self.seg, self.seg_len = (np.concatenate(self.seg) if short else None), [], 0
+        heard = re.findall(r"[\w']+", streamed.lower())
+        if audio is None or not 0 < len(heard) <= 2:
+            return streamed
+        # Only a sound ("hmm", "mm hmm"): keep it so, the companion knows what to do with it.
+        if all(re.fullmatch(r"m+|h+m+|hm+|uh+|um+|ah+|oh+|er+m?|eh|huh|mhm", w) for w in heard):
+            return streamed
+        try:
+            whole = self.asr.run(audio).text.strip()
+        except Exception as e:  # noqa: BLE001
+            log(f"second listen failed: {e}")
+            return streamed
+        if not re.search(r"\w", whole):
+            return streamed
+        # The ending is streaming's: whether they finished a sentence is what the companion
+        # reads from it, and the whole listen adds its own.
+        end = re.search(r"[.?!…]+[\"')\]]*$", streamed)
+        return re.sub(r"[.?!…]+$", "", whole) + (end.group(0) if end else "")
 
     def commit(self):
         """The companion took the utterance as a turn (or dropped it): start fresh."""

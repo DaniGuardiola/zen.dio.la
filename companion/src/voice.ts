@@ -187,7 +187,13 @@ export function stopSidecar() {
   c.kill();
 }
 
-const words = (t: string) => t.toLowerCase().match(/[a-z']+/g) ?? [];
+const words = (t: string) => t.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+
+/** Only sounds, no words ("mm", "hmm…", "mm-hmm", "uh"): someone listening or thinking, not an answer. */
+const filler = (t: string) => {
+  const w = words(t);
+  return w.length > 0 && w.every((x) => /^(m+|h+m+|hm+|uh+|um+|ah+|oh+|er+m?|eh|huh|mhm)$/.test(x));
+};
 
 export class Voice {
   private ws?: WebSocket;
@@ -198,8 +204,16 @@ export class Voice {
   private buffer = ""; // monk text not yet sent to TTS
   private audible = false; // browser is playing monk audio
   private barged = false;
-  private recentMonk = new Set<string>(); // words the monk is saying, for echo rejection
+  private recentMonk = new Set<string>(); // words the monk is saying in this reply, for echo rejection
   private recentPairs = new Set<string>(); // ...and their word pairs, in order
+  private echoTurn = ""; // the reply those are from
+  // His voice is actually sounding (the page's "voiced": up to his last word, not the pause
+  // after it). Unknown until the page says (older pages don't): then "audible" stands in.
+  private voiced?: boolean;
+  private startedOverHim = false; // the stretch of speech being heard began while his voice sounded
+  private aside = false; // what's pending is only a sound or a lone word over him
+  private continuing = false; // they began again right after a send (see the "start" branch)
+  private replyDone = true; // the monk's whole reply has been handed to the voice
   // The visitor paused, we sent their words, and they carried on before the monk said
   // anything: show it as one thought (the monk gets the rest as a follow-up).
   private lastSent = { text: "", at: 0 };
@@ -255,6 +269,15 @@ export class Voice {
     if (!on) this.barged = false;
   }
 
+  /** Browser reports whether his voice is sounding right now (see `voiced`). */
+  setVoiced(on: boolean) {
+    this.voiced = on;
+  }
+
+  private overHim() {
+    return this.voiced ?? this.audible;
+  }
+
   /**
    * The monk's own voice leaking into the mic. Matching single words is too loose (the
    * visitor uses "I", "the", "self" too), so for two or more words the word *pairs* must
@@ -262,7 +285,9 @@ export class Voice {
    */
   private isEcho(text: string) {
     const w = words(text);
-    if (!w.length || !this.audible) return false;
+    // Speech that began after his voice stopped can't be its echo, whatever the words.
+    // (Not keyed on `audible`: the echo of his last words is heard after that goes off.)
+    if (!w.length || !this.startedOverHim) return false;
     if (w.length === 1) return this.recentMonk.has(w[0]!);
     const pairs = w.slice(1).map((x, i) => `${w[i]} ${x}`);
     return pairs.filter((p) => this.recentPairs.has(p)).length / pairs.length >= 0.6;
@@ -274,6 +299,13 @@ export class Voice {
 
   private onSpeech(m: SpeechMsg) {
     if (m.type === "audio") {
+      // Echo is only ever of this reply: words from earlier ones say nothing.
+      const turn = m.id.split(":")[0]!;
+      if (turn !== this.echoTurn) {
+        this.echoTurn = turn;
+        this.recentMonk.clear();
+        this.recentPairs.clear();
+      }
       const sent = this.sentAt.get(m.id);
       if (sent) log(`speech ${m.id} ready in ${Date.now() - sent}ms`);
       const mw = words(m.text);
@@ -286,64 +318,107 @@ export class Voice {
     } else if (m.type === "spoken") {
       this.toBrowser({ type: "spoken", id: m.id });
     } else if (m.type === "stt") {
+      if (m.kind === "start") {
+        // They're speaking (again): hold any send until this stretch is heard.
+        clearTimeout(this.graceTimer);
+        this.startedOverHim = this.overHim();
+        if (this.audible) this.toBrowser({ type: "duck" });
+        // Soon after their last words, before the monk said anything: maybe they weren't
+        // done. Decided once real words come (a "hmm" isn't going on).
+        this.continuing = !this.pending && !this.monkSpoke && Date.now() - this.lastSent.at < 3000;
+        this.show(this.pending);
+        return;
+      }
+      if (m.utt !== undefined && m.utt <= this.committed) return; // re-heard after it was already sent
       if (this.isEcho(m.text)) {
-        // The monk's own voice leaking into the mic: forget it, don't let it start an utterance.
-        if (m.kind === "final" && !this.pending) this.commit(m.utt);
+        // The monk's own voice leaking into the mic: forget it. What they'd said before it
+        // still goes (or is let go) as it would have.
+        if (m.kind === "final") {
+          log("echo:", JSON.stringify(m.text));
+          this.resume(m.utt);
+        }
         return;
       }
       if (m.kind === "preview") {
         // Accurate text of the utterance so far, while it's still being spoken.
-        if (m.utt !== undefined && m.utt <= this.committed) return;
         this.show(m.text);
+        if (this.continuing && words(m.text).some((w) => !filler(w))) this.carryOn();
         // Real words over the monk's voice: they mean to speak, stop talking.
-        if (this.audible && !this.barged && words(m.text).length - words(this.pending).length >= 2) this.barge();
+        else if (this.audible && !this.barged && words(m.text).length - words(this.pending).length >= 2) this.barge();
         return;
       }
-      clearTimeout(this.graceTimer);
-      if (m.kind === "start") {
-        if (this.audible) this.toBrowser({ type: "duck" });
-        if (!this.pending && !this.monkSpoke && Date.now() - this.lastSent.at < 3000) {
-          // They weren't done. Drop the reply the monk was about to give to the first half
-          // (it gets told nothing was heard) and wait for the whole thought.
-          this.prefix = this.lastSent.text;
-          this.lastSent.at = 0;
-          this.barge();
-        }
-        this.show(this.pending);
-      } else if (m.kind === "final") {
-        if (m.utt !== undefined && m.utt <= this.committed) return; // re-heard after it was already sent
-        if (this.audible && !this.barged) {
-          // A cough or a single "mm": let the monk carry on. Keep it, though: if they go on
-          // talking it was the start of a sentence; if not, quietly let it go.
-          if (words(m.text).length < 2) {
-            this.pending = m.text.trim();
-            this.toBrowser({ type: "unduck" });
-            this.graceTimer = setTimeout(() => {
-              this.pending = "";
-              this.commit(m.utt);
-            }, 3000);
-            return;
-          }
-          this.barge();
-        }
-        // Finals carry the whole utterance so far, re-heard by the accurate model.
+      // A final: the whole utterance so far, re-heard by the accurate model.
+      if (!words(m.text).length) return this.resume(m.utt); // no words at all: nothing was said
+      // Only a sound ("mm", "hmm…"), or one word said over him or while his reply is still
+      // coming (a cough, a nod): not a turn, and no reason to stop him. Keep it, though: if
+      // they go on, it was the start of a sentence (the next final carries it all); if not,
+      // quietly let it go.
+      const over = this.audible && !this.barged && (this.startedOverHim || !this.replyDone);
+      if (filler(m.text) || (over && words(m.text).length < 2)) {
+        log("aside:", JSON.stringify(m.text));
         this.pending = m.text.trim();
-        this.show(this.pending);
-        this.graceTimer = setTimeout(() => {
-          const t = this.pending;
-          this.pending = "";
-          this.commit(m.utt);
-          if (t) {
-            log("heard:", JSON.stringify(t));
-            this.toBrowser({ type: "you", text: t, display: (this.prefix + " " + t).trim() });
-            this.prefix = "";
-            this.lastSent = { text: t, at: Date.now() };
-            this.monkSpoke = false;
-            this.onUtterance(t);
-          }
-        }, graceFor(this.pending));
+        this.aside = true;
+        this.continuing = false;
+        if (this.audible) this.toBrowser({ type: "unduck" });
+        this.resume(m.utt);
+        return;
       }
+      this.aside = false;
+      // Words: an answer. Said over his voice or in the pause after it, he stops for them.
+      if (this.continuing && !this.monkSpoke) this.carryOn();
+      else if (this.audible && !this.barged) this.barge();
+      this.continuing = false;
+      this.pending = m.text.trim();
+      this.show(this.pending);
+      this.resume(m.utt);
     }
+  }
+
+  /** After a final (or an echo, or nothing): what's pending goes on its way. Words are sent
+   * after a moment's grace; an aside is let go if nothing follows; nothing is closed. */
+  private resume(utt?: number) {
+    clearTimeout(this.graceTimer);
+    if (!this.pending) return this.commit(utt);
+    if (!this.aside) return void (this.graceTimer = setTimeout(() => this.send(utt), graceFor(this.pending)));
+    this.graceTimer = setTimeout(() => {
+      this.pending = "";
+      this.aside = false;
+      this.commit(utt);
+    }, 3000);
+  }
+
+  /** They weren't done: drop the reply the monk was about to give to the first half (he's
+   * told nothing was heard) and take the whole thought as one. */
+  private carryOn() {
+    this.continuing = false;
+    this.prefix = this.lastSent.text;
+    this.lastSent.at = 0;
+    this.barge();
+  }
+
+  /** The conversation was put away (rewind, begin again, forget): nothing half-heard carries over. */
+  reset() {
+    clearTimeout(this.graceTimer);
+    this.pending = "";
+    this.prefix = "";
+    this.aside = false;
+    this.continuing = false;
+    this.commit();
+  }
+
+  /** What they said becomes their turn. */
+  private send(utt?: number) {
+    const t = this.pending;
+    this.pending = "";
+    this.aside = false;
+    this.commit(utt);
+    if (!t) return;
+    log("heard:", JSON.stringify(t));
+    this.toBrowser({ type: "you", text: t, display: (this.prefix + " " + t).trim() });
+    this.prefix = "";
+    this.lastSent = { text: t, at: Date.now() };
+    this.monkSpoke = false;
+    this.onUtterance(t);
   }
 
   /** Close the current utterance; finals for it that arrive later are dropped. */
@@ -362,6 +437,7 @@ export class Voice {
 
   /** Stream monk text in; speak it sentence by sentence. */
   feed(turn: number, delta: string) {
+    this.replyDone = false;
     this.buffer += delta;
     // Every sentence on its own, short ones too.
     const ends = /[.!?…]["')\]]*(\s+)/g;
@@ -377,6 +453,7 @@ export class Voice {
   }
 
   flush(turn: number) {
+    this.replyDone = true;
     if (this.buffer.trim()) this.speak(turn, this.buffer, 0.4);
     this.buffer = "";
     this.toBrowser({ type: "turn-end", turn });
@@ -398,6 +475,7 @@ export class Voice {
 
   cancel() {
     this.buffer = "";
+    this.replyDone = true;
     this.recentMonk.clear();
     this.recentPairs.clear();
     this.ws?.send(JSON.stringify({ type: "cancel" }));

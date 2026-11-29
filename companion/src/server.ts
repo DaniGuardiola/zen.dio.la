@@ -194,6 +194,7 @@ function stopMonk(ws: WS) {
   ws.data.monk?.close();
   ws.data.monk = undefined;
   ws.data.voice?.cancel();
+  ws.data.voice?.reset();
 }
 
 const server = Bun.serve<Conn>({
@@ -376,6 +377,8 @@ const server = Bun.serve<Conn>({
           return;
         case "audible":
           return c.voice?.setAudible(!!m.on);
+        case "voiced":
+          return c.voice?.setVoiced(!!m.on);
         case "heard": // after a barge-in, what the visitor actually heard of this turn
           c.heard = String(m.text ?? "");
           return;

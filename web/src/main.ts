@@ -5,7 +5,7 @@ import { mountControls } from "./controls.ts";
 
 /** Companion versions this page can talk to, and the newest one released. */
 const MIN_COMPANION = "0.1.0";
-const LATEST_COMPANION = "0.5.0";
+const LATEST_COMPANION = "0.5.1";
 /** The open room needs a companion that has one. */
 const OPEN_COMPANION = "0.5.0";
 const DMG = "https://github.com/DaniGuardiola/zen.dio.la/releases/latest/download/zen.dmg";

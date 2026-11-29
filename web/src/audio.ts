@@ -139,7 +139,7 @@ export class Player {
     }
     const last = this.queue[this.queue.length - 1];
     const lastWord = last?.start !== undefined ? last.start + (last.words[last.words.length - 1]?.e ?? last.buffer.duration) : 0;
-    if (this.voiced && this.now() > lastWord + 0.3) this.setVoiced(false);
+    if (this.voiced && this.now() > lastWord + 0.1) this.setVoiced(false);
     requestAnimationFrame(this.tick);
   };
 }
