@@ -53,7 +53,7 @@ async function visit(n: number, log: object[]) {
   let sitPending = 0;
   let resolveDone: (() => void) | undefined;
   const monk = new Monk(
-    openRoom(s, v, { prepare: () => summarizeAll(s, v.id) }),
+    openRoom(s, v, { prepare: () => summarizeAll(s, () => s, v.id) }),
     (e) => {
       if (e.type !== "delta") events.push(e);
       if (e.type === "done") resolveDone?.();

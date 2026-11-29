@@ -55,13 +55,15 @@ export type OpenState = {
   next: number;
   /** Notes the visitor asked to forget, so the next summary leaves them out too. */
   forgotten: string[];
+  /** How many of those the arc and summaries have already been rewritten without. */
+  scrubbed?: number;
   stars: Insight[];
   arc: string;
   visits: VisitInfo[];
 };
 
 export type OpenCheckpoint = { lines: number; session: string; at: string; memories: string[]; stars: string[] };
-export type Visit = { id: string; start: string; last: string; sessionId?: string; resumeAt?: string; transcript: Line[]; checkpoints: OpenCheckpoint[]; bell?: boolean };
+export type Visit = { id: string; start: string; last: string; sessionId?: string; resumeAt?: string; transcript: Line[]; checkpoints: OpenCheckpoint[]; bell?: boolean; notes?: string[] };
 
 const DIR = join(DATA_DIR, "open");
 const FILE = join(DIR, "open.json");
@@ -290,7 +292,8 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
     snapshot: () => ({ memories: s.memories.map((m) => m.id), stars: s.stars.map((x) => x.id) }),
     opening: async () => {
       if (!v.sessionId) {
-        await opts.prepare?.(); // e.g. the last visit's summary, if it isn't written yet
+        // e.g. the last visit's summary, if it isn't written yet (never long: the visitor waits)
+        await Promise.race([opts.prepare?.(), Bun.sleep(6000)]);
         return openingNote(s, v, opts);
       }
       // Back in a visit already under way (a reload, a moment away).

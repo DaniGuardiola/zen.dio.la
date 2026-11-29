@@ -40,7 +40,7 @@ cp -R web/dist "$stage/web"
 cp -R speech/*.py speech/requirements.txt speech/voice "$stage/speech/"
 
 # --- zen.app ---------------------------------------------------------------------
-app="$out/zen.app"
+app="$out/zen.dio.la.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 swiftc -O -target arm64-apple-macos13 macos/ZenApp.swift -o "$app/Contents/MacOS/zen"
 sed "s/__VERSION__/$version/g" macos/Info.plist > "$app/Contents/Info.plist"

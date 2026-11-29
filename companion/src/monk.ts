@@ -24,6 +24,8 @@ export type Conversation = {
   resumeAt?: string;
   transcript: Line[];
   checkpoints: { lines: number; session: string; at: string }[];
+  /** Notes for the monk, waiting for the visitor's next words. */
+  notes?: string[];
 };
 
 /** What kind of sitting this is: its prompt, its tools, and where it keeps itself. */
@@ -129,14 +131,16 @@ export class Monk {
       },
     });
     this.pump().catch((e) => this.emit({ type: "error", message: String(e?.message ?? e) }));
-    this.room
+    // The opening note goes first: anything the visitor says meanwhile waits for it.
+    this.opened = this.room
       .opening()
       .then((first) => {
-        if (first && !this.closed) this.say(first, { hidden: true });
+        if (first && !this.closed) return this.say(first, { hidden: true, first: true });
       })
       .catch((e) => this.emit({ type: "error", message: String(e?.message ?? e) }));
   }
   private closed = false;
+  private opened: Promise<unknown> = Promise.resolve();
 
   private async pump() {
     for await (const m of this.q!) {
@@ -208,7 +212,8 @@ export class Monk {
    * Send the visitor's words. If the monk is mid-reply, it is interrupted first and
    * told exactly how much of the reply the visitor actually heard (or read).
    */
-  async say(words: string, opts: { heard?: string; hidden?: boolean } = {}) {
+  async say(words: string, opts: { heard?: string; hidden?: boolean; first?: boolean } = {}) {
+    if (!opts.first) await this.opened;
     let note = "";
     if (this.generating) {
       this.generating = false;
@@ -235,7 +240,8 @@ export class Monk {
         ? `[interrupted: they heard only "${opts.heard.trim()}"]\n`
         : "[interrupted before they heard anything]\n";
     }
-    if (this.notes.length) note = this.notes.splice(0).join("\n") + "\n" + note;
+    const notes = this.conv.notes?.splice(0) ?? [];
+    if (notes.length) note = notes.join("\n") + "\n" + note;
     if (!opts.hidden) this.conv.transcript.push({ who: "you", text: words });
     this.room.save();
     this.turn++;
@@ -246,11 +252,12 @@ export class Monk {
     this.inbox.push(note + words);
   }
 
-  /** A quiet note for the monk, given with the visitor's next words (nothing is interrupted). */
+  /** A quiet note for the monk, given with the visitor's next words (nothing is interrupted).
+   * Kept with the conversation, so it still arrives after a reload. */
   note(text: string) {
-    this.notes.push(text);
+    (this.conv.notes ??= []).push(text);
+    this.room.save();
   }
-  private notes: string[] = [];
 
   close() {
     this.closed = true;

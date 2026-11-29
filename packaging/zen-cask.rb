@@ -18,7 +18,7 @@ cask "zen-dio-la" do
   depends_on arch: :arm64
   depends_on macos: :ventura # this form means Ventura or newer
 
-  app "zen.app"
+  app "zen.dio.la.app"
 
   uninstall quit: "la.dio.zen"
 

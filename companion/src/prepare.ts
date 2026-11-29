@@ -59,9 +59,9 @@ async function checkMonk() {
   }
 }
 
-function refreshMonk() {
+export function refreshMonk(every = 3000) {
   // Once ready it stays ready; otherwise look again every few seconds (they may be signing in).
-  if (monk.state === "ready" || monkCheck || Date.now() - monkAt < 3000) return;
+  if (monk.state === "ready" || monkCheck || Date.now() - monkAt < every) return;
   monkCheck = checkMonk()
     .catch((e) => void (monk = { state: "error", message: String(e) }))
     .finally(() => {

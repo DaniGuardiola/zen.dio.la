@@ -11,14 +11,14 @@ import { backfill, rememberOld } from "./backfill.ts";
 import { Monk, MODELS, DEFAULT_MODEL, claudeCli, type MonkEvent } from "./monk.ts";
 import { load, reset, rewind, type Sitting } from "./state.ts";
 import { DEFAULT_VOICE, Voice, stopSidecar, voices } from "./voice.ts";
-import { monkStatus, readiness, sleepVoice, stopFetch, voiceGone, voiceStatus } from "./prepare.ts";
+import { monkStatus, readiness, refreshMonk, sleepVoice, stopFetch, voiceGone, voiceStatus } from "./prepare.ts";
 import { exportAll, importAny, dropSessions } from "./transfer.ts";
 import { pathRoom } from "./path.ts";
 import {
   currentVisit, forget, letGo, letVisitGo, loadOpen, loadVisit, openRoom, openSky, resetOpen, rewindVisit, saveOpen,
   type OpenState, type Visit,
 } from "./open.ts";
-import { summarizeAll } from "./summarize.ts";
+import { scrub, summarizeAll } from "./summarize.ts";
 import pkg from "../package.json" with { type: "json" };
 
 const PORT = Number(process.env.ZEN_PORT ?? 47470);
@@ -76,6 +76,7 @@ let watchedAt = 0;
 
 /** What zen is doing now, in a few words the menu bar can show. */
 function state() {
+  refreshMonk(60_000); // for the menu bar, with no page open: now and then (never again once ready)
   const voice = voiceStatus();
   const monk = monkStatus();
   const room = active?.data.room ?? null;
@@ -150,12 +151,13 @@ function startMonk(ws: WS) {
       ? openRoom(open, (c.visit ??= currentVisit(open)), {
           write: c.write,
           fromPath: c.fromPath ? sitting : undefined,
-          prepare: () => summarizeAll(open, c.visit?.id),
+          prepare: () => summarizeAll(open, () => open, c.visit?.id),
         })
       : pathRoom(sitting, { write: c.write });
   c.monk = new Monk(room, (e: MonkEvent) => {
     send(ws, e);
     if (e.type === "sit") c.sitUntil = Date.now() + e.minutes * 60_000 + 120_000; // (+ the instruction still playing)
+    if (e.type === "forgot") scrub(open, () => open);
     const v = c.voice;
     if (!v) return;
     if (e.type === "turn") v.newTurn();
@@ -410,6 +412,7 @@ const server = Bun.serve<Conn>({
           }
           if (forget(open, String(m.id))) {
             saveOpen(open);
+            scrub(open, () => open); // the notes of earlier visits let go of it too
             send(ws, { type: "forgot", id: m.id });
             // The monk already read its memories this visit: tell it, quietly.
             c.monk?.room.kind === "open" && c.monk.note(`[the visitor asked you to forget this, and it is forgotten: don't bring it up again]`);
@@ -422,6 +425,7 @@ const server = Bun.serve<Conn>({
         case "let-visit-go": {
           if (c.room !== "open" || m.id === c.visit?.id) return;
           dropSessions(letVisitGo(open, String(m.id)));
+          scrub(open, () => open);
           send(ws, { type: "visit-gone", id: m.id });
           return;
         }

@@ -316,14 +316,20 @@ function preflight(h: Health) {
   }
 
   let timer: number | undefined;
+  let lastVoice: Step = { state: "checking" };
+  document.addEventListener("visibilitychange", () => run === preparing && !document.hidden && tick());
   async function tick() {
     clearTimeout(timer);
     if (run !== preparing) return;
     const speak = prefs.mode === "speak";
     let r: { monk: Step; voice?: Step } = { monk: { state: "ready" }, voice: { state: "ready" } };
     try {
-      const res = await fetch(`${COMPANION}/ready?voice=${speak ? 1 : 0}${retry ? "&retry=1" : ""}`, { targetAddressSpace: "loopback" } as RequestInit);
+      // Asking for the voice keeps it awake; a page in the background doesn't (it sleeps, and wakes on return).
+      const ask = speak && (!document.hidden || !ready);
+      const res = await fetch(`${COMPANION}/ready?voice=${ask ? 1 : 0}${retry ? "&retry=1" : ""}`, { targetAddressSpace: "loopback" } as RequestInit);
       if (res.ok) r = await res.json();
+      if (r.voice) lastVoice = r.voice;
+      else if (speak && !ask) r.voice = lastVoice;
       else if (res.status !== 404) throw new Error(`ready: ${res.status}`); // (404: an older companion, nothing to wait for)
     } catch {
       return enter(); // the companion went away
@@ -398,13 +404,16 @@ function connect(r: Room = room, opts: { write?: boolean; fromPath?: boolean } =
     if (ws !== sock) return; // an older socket, already replaced
     generating = false;
     think(false);
-    // No companion, no room: stop the voice and the room tone.
+    // No companion, no room: stop the voice, the microphone and the room tone.
+    const speaking = voiceOn;
+    micOff();
     player.stop();
     stopAmbience();
     if (replaced) return;
     setTimeout(async () => {
-      if (await health()) return connect();
-      install("closed");
+      if (!(await health())) return install("closed");
+      connect();
+      if (speaking) setVoice(true);
     }, 1500);
   };
   $("gate").hidden = true;
@@ -528,6 +537,8 @@ function you(text: string) {
 function cutOff(): string | undefined {
   const midReply = generating || shown < reply.length || player.playing;
   if (!midReply) return undefined;
+  // Still thinking: nothing of this reply was seen or heard (the faded words are the last one's).
+  if (stale) return "";
   const heard = voiceOn && player.playing ? player.stop() : reply.slice(0, shown);
   reply = heard.trim() ? heard.trim() + " —" : "";
   shown = reply.length;
@@ -609,6 +620,10 @@ function ringStars(n: number): Star[] {
 function onMessage(m: Msg) {
   switch (m.type) {
     case "hello": {
+      // A fresh start of the room (connected, rewound, begun again, opened from a file).
+      generating = false;
+      player.stop();
+      pending++;
       room = m.room ?? "path";
       document.body.dataset.room = room;
       if (room === "open" && m.open) {
@@ -711,6 +726,7 @@ function onMessage(m: Msg) {
       break;
     }
     case "you":
+      pending++;
       store.set("zen:spoke", "1");
       you(m.display ?? m.text);
       transcript.push({ who: "you", text: m.text });
@@ -772,6 +788,7 @@ function onMessage(m: Msg) {
       sitTogether(m.minutes);
       break;
     case "sit-end":
+      pending++;
       endSit(false);
       break;
     case "bow":
@@ -780,6 +797,7 @@ function onMessage(m: Msg) {
       break;
     case "replaced":
       replaced = true;
+      micOff();
       gate(`<p>The monk is sitting with you in another window.</p><button class="primary" id="retry">sit here instead</button>`, false);
       $("retry").onclick = () => enter();
       break;
@@ -789,9 +807,13 @@ function onMessage(m: Msg) {
   }
 }
 
+/** Bumped whenever the conversation moves on: a sit or a bow still waiting is called off. */
+let pending = 0;
+
 /** Do something once the monk has finished: said, shown and heard. */
 function afterWords(fn: () => void) {
-  const wait = () => (quiet() ? fn() : setTimeout(wait, 300));
+  const g = pending;
+  const wait = () => g === pending && (quiet() ? fn() : setTimeout(wait, 300));
   setTimeout(wait, 600);
 }
 
@@ -866,6 +888,7 @@ $("say").addEventListener("submit", (e) => {
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
+  pending++; // they've moved on: no sit or bow waiting from before
   if (sit && text.split(/\s+/).length >= 4) endSit(false);
   const heard = cutOff();
   you(text);
@@ -896,18 +919,24 @@ function twoStep(btn: HTMLElement, ask: string, act: () => void) {
   };
 }
 
+/** The microphone off, here only (the companion's side went with the socket). */
+function micOff() {
+  voiceOn = false;
+  document.body.classList.toggle("voice", false);
+  stopMic?.();
+  stopMic = undefined;
+  micBtn.dataset.state = "off";
+  micBtn.dataset.tip = "speak";
+}
+
 async function setVoice(on: boolean) {
   if (!on) {
-    voiceOn = false;
-    document.body.classList.toggle("voice", false);
-    stopMic?.();
-    stopMic = undefined;
+    micOff();
     player.stop();
     send({ type: "voice", on: false });
-    micBtn.dataset.state = "off";
-    micBtn.dataset.tip = "speak";
     return;
   }
+  if (stopMic) return; // already listening
   voiceOn = true;
   document.body.classList.toggle("voice", true);
   await audio().resume();
@@ -918,7 +947,7 @@ async function setVoice(on: boolean) {
   try {
     const dot = micBtn.querySelector("span") as HTMLElement;
     stopMic = await startMic((pcm, level) => {
-      ws?.send(pcm);
+      if (ws?.readyState === WebSocket.OPEN) ws.send(pcm);
       dot.style.transform = `scale(${1 + Math.min(1.5, level * 6)})`;
     });
   } catch (err) {

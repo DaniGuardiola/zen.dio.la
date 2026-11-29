@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DATA_DIR, save, type Sitting } from "./state.ts";
-import { allVisits, saveOpen, writeVisit, resetOpen, type OpenState, type Visit } from "./open.ts";
+import { allVisits, saveOpen, writeVisit, resetOpen, MEMORY_KINDS, THEMES, type OpenState, type Visit } from "./open.ts";
 
 export type SavedSitting = {
   app: "zen";
@@ -75,7 +75,8 @@ export function exportAll(s: Sitting, o: OpenState): SavedZen {
     format: 2,
     saved: new Date().toISOString(),
     ...(s.transcript.length ? { path: { sitting: s, sessions: sessionsOf([s]) } } : {}),
-    ...(visits.length || o.memories.length || o.stars.length ? { open: { state: o, visits, sessions: sessionsOf(visits) } } : {}),
+    // (What they asked to forget stays out of the file.)
+    ...(visits.length || o.memories.length || o.stars.length ? { open: { state: { ...o, forgotten: [], scrubbed: 0 }, visits, sessions: sessionsOf(visits) } } : {}),
   };
 }
 
@@ -107,26 +108,88 @@ export function importAny(data: unknown, current: Sitting, open: OpenState): { s
   if (d?.app === "zen" && d.kind === "sitting") return { sitting: importSitting(data, current), open, room: "path" };
   if (!d || d.app !== "zen" || d.kind !== "zen") throw new Error("that isn't a saved zen");
   if (d.format !== 2) throw new Error("that was saved by a newer zen; update zen to open it");
+  // Check and build everything first; nothing on this Mac changes until all of it is good.
+  const path = d.path ? checkSitting(d.path.sitting) : undefined;
+  const next = d.open ? checkOpen(d.open) : undefined;
+  if (!path && !next) throw new Error("that saved zen is empty");
   backup(current, open);
   let sitting = current;
-  if (d.path) sitting = importSitting({ app: "zen", kind: "sitting", format: 1, saved: d.saved, ...d.path }, current, false);
+  if (path) {
+    writeSessions(d.path!.sessions);
+    save(path);
+    sitting = path;
+  }
   let o = open;
-  if (d.open) {
-    const st = d.open.state as Partial<OpenState>;
-    if (!st || !Array.isArray(st.memories) || !Array.isArray(st.stars) || !Array.isArray(st.visits)) throw new Error("that saved zen is damaged");
-    o = resetOpen();
-    // What's read into the monk's notes is checked: right shapes, sensible sizes.
-    o.memories = st.memories.slice(0, 60).map((m) => ({ ...m, id: str(m.id, 12), note: str(m.note, 200), kind: m.kind, at: str(m.at, 40), visit: str(m.visit, 40) }));
-    o.stars = st.stars.slice(0, 500).map((x) => ({ ...x, title: str(x.title, 60), theirs: str(x.theirs, 600), remembrance: str(x.remembrance, 400), related: Array.isArray(x.related) ? x.related.slice(0, 2) : [] }));
-    o.visits = st.visits.map((x) => ({ id: str(x.id, 40), start: str(x.start, 40), last: str(x.last, 40), lines: Number(x.lines) || 0, summary: x.summary ? str(x.summary, 800) : undefined, used: Array.isArray(x.used) ? x.used.slice(0, 8).map((u) => str(u, 120)) : undefined }));
-    o.next = Number(st.next) || o.memories.length + 1;
-    o.forgotten = Array.isArray(st.forgotten) ? st.forgotten.slice(-50).map((f) => str(f, 300)) : [];
-    o.arc = str(st.arc, 1400);
-    for (const v of d.open.visits ?? []) if (v && typeof v.id === "string" && Array.isArray(v.transcript)) writeVisit(v);
-    writeSessions(d.open.sessions);
+  if (next) {
+    o = Object.assign(resetOpen(), next.state);
+    for (const v of next.visits) writeVisit(v);
+    writeSessions(d.open!.sessions);
     saveOpen(o);
   }
-  return { sitting, open: o, room: d.open && !d.path ? "open" : "path" };
+  return { sitting, open: o, room: next && !path ? "open" : "path" };
+}
+
+const obj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+const pos = (p: unknown): [number, number] =>
+  Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === "number" && Number.isFinite(n)) ? [Math.max(-1, Math.min(1, p[0])), Math.max(0, Math.min(1, p[1]))] : [0, 0.5];
+
+function checkSitting(x: unknown): Sitting {
+  const s = x as Sitting;
+  if (!obj(s) || !Array.isArray(s.transcript) || !Array.isArray(s.checkpoints) || !Array.isArray(s.order)) throw new Error("that saved zen is damaged");
+  return {
+    ...s,
+    transcript: s.transcript.filter((l) => obj(l) && typeof l.text === "string"),
+    checkpoints: s.checkpoints.filter(obj),
+    noticed: obj(s.noticed) ? s.noticed : {},
+    dissolved: obj(s.dissolved) ? s.dissolved : {},
+    commitments: Array.isArray(s.commitments) ? s.commitments : [],
+    silence: !!s.silence,
+  };
+}
+
+/** What's read into the monk's notes is checked: right shapes, sensible sizes. */
+function checkOpen(x: NonNullable<SavedZen["open"]>): { state: Partial<OpenState>; visits: Visit[] } {
+  const st = x.state as Partial<OpenState>;
+  if (!obj(st) || !Array.isArray(st.memories) || !Array.isArray(st.stars) || !Array.isArray(st.visits)) throw new Error("that saved zen is damaged");
+  const memories = st.memories
+    .filter(obj)
+    .slice(0, 60)
+    .map((m) => ({
+      id: str(m.id, 12),
+      kind: (MEMORY_KINDS as readonly string[]).includes(m.kind) ? m.kind : "life",
+      note: str(m.note, 200),
+      theme: (THEMES as readonly string[]).includes(m.theme ?? "") ? m.theme : undefined,
+      at: str(m.at, 40),
+      visit: str(m.visit, 40),
+      resolvedBy: m.resolvedBy ? str(m.resolvedBy, 12) : undefined,
+      pos: m.pos ? pos(m.pos) : undefined,
+    }))
+    .filter((m) => m.id && m.note);
+  const stars = st.stars
+    .filter(obj)
+    .slice(0, 500)
+    .map((s) => ({
+      id: str(s.id, 12),
+      title: str(s.title, 60),
+      theirs: str(s.theirs, 600),
+      remembrance: str(s.remembrance, 400),
+      theme: (THEMES as readonly string[]).includes(s.theme) ? s.theme : "self",
+      related: Array.isArray(s.related) ? s.related.slice(0, 2).map((r) => str(r, 12)) : [],
+      resolves: s.resolves ? str(s.resolves, 12) : undefined,
+      at: str(s.at, 40),
+      visit: str(s.visit, 40),
+      pos: pos(s.pos),
+    }))
+    .filter((s) => s.id);
+  const visits = st.visits
+    .filter(obj)
+    .map((v) => ({ id: str(v.id, 40), start: str(v.start, 40), last: str(v.last, 40), lines: Number(v.lines) || 0, summary: v.summary ? str(v.summary, 800) : undefined, used: Array.isArray(v.used) ? v.used.slice(0, 8).map((u) => str(u, 120)) : undefined }))
+    .filter((v) => /^[0-9A-Za-z-]+$/.test(v.id));
+  const files = (x.visits ?? []).filter((v): v is Visit => obj(v) && typeof v.id === "string" && /^[0-9A-Za-z-]+$/.test(v.id) && Array.isArray(v.transcript) && Array.isArray(v.checkpoints));
+  return {
+    state: { memories, stars, visits, next: Number(st.next) || memories.length + 1, forgotten: [], arc: str(st.arc, 1400) },
+    visits: files.map((v) => ({ ...v, transcript: v.transcript.filter((l) => obj(l) && typeof l.text === "string") })),
+  };
 }
 
 function backup(s: Sitting, o: OpenState) {

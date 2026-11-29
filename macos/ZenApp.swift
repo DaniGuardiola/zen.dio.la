@@ -44,6 +44,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         if offerMove() { return }
+        retireOld()
 
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.toolTip = "zen"
@@ -420,6 +421,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
     }
 
+    /// Where zen lives. Not "zen.app": that's Zen Browser's place on a case-insensitive disk.
+    static let home = "/Applications/zen.dio.la.app"
+
+    /// Older zens were /Applications/zen.app. Once this one runs from its own place, the
+    /// old copy (only if it's really ours) goes to the Trash, so two zens never start at login.
+    private func retireOld() {
+        guard Bundle.main.bundlePath == Self.home else { return }
+        let old = URL(fileURLWithPath: "/Applications/zen.app")
+        guard let b = Bundle(url: old), b.bundleIdentifier == Bundle.main.bundleIdentifier else { return }
+        for other in NSRunningApplication.runningApplications(withBundleIdentifier: b.bundleIdentifier!) where other != .current {
+            other.terminate()
+        }
+        try? FileManager.default.trashItem(at: old, resultingItemURL: nil)
+    }
+
     /// Offers once to move zen to Applications, where it stays after the disk image is
     /// ejected and can open at login. True when it's moving (and this copy is quitting).
     private func offerMove() -> Bool {
@@ -434,15 +450,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
 
         let fm = FileManager.default
-        let dest = URL(fileURLWithPath: "/Applications/zen.app")
+        let dest = URL(fileURLWithPath: Self.home)
         let id = Bundle.main.bundleIdentifier ?? "la.dio.zen"
         do {
             if fm.fileExists(atPath: dest.path) {
-                // Zen Browser is /Applications/Zen.app: the same name on a case-insensitive
-                // disk. Only ever replace a zen.
+                // Only ever replace a zen.
                 guard Bundle(url: dest)?.bundleIdentifier == id else {
                     throw NSError(domain: "zen", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                        "There is already another app called Zen in Applications, so zen can't go there. Drag it somewhere else from the disk image."])
+                        "There is already another app called zen.dio.la in Applications, so zen can't go there. Drag it somewhere else from the disk image."])
                 }
                 // An older zen that's running holds the companion's port: let it go first.
                 for other in NSRunningApplication.runningApplications(withBundleIdentifier: id) where other != .current {
