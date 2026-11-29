@@ -480,9 +480,13 @@ button {
   color: var(--ink);
 }
 
-#gate details.setup > #reaching {
-  margin-top: 1.2rem;
+#gate-body > #reaching {
+  margin-top: 0.3rem;
   max-width: 22rem;
+}
+
+#gate .fine a.quiet {
+  font-size: inherit;
 }
 
 #gate a.primary {

@@ -130,11 +130,12 @@ const NOT_MAC = `
   <p>An old Zen monk is here. Ready to talk?</p>
   <p class="fine">zen sits on a Mac. Come back from one.</p>`;
 
+// This browser found zen before, and nothing answers now: most likely it's just not running.
+// (A page can't tell whether an app is installed, so the download stays one click away.)
 const NOT_OPEN = `
-  <p>zen isn't open on this Mac.</p>
+  <p>An old Zen monk is here. Ready to talk?</p>
   <a class="primary" id="open-zen" href="zen://open">open zen</a>
-  <p class="fine waiting">the room opens by itself once it's running</p>
-  <a class="quiet" href="${DMG}">download it again</a>`;
+  <p class="fine">not installed? <a class="quiet" id="download" href="${DMG}">download zen for Mac</a></p>`;
 
 let watching: number | undefined;
 
@@ -154,7 +155,7 @@ function watch() {
 /** Asking for zen: the browser may ask to reach it; say why, once. */
 function reaching() {
   if (document.getElementById("reaching")) return;
-  document.querySelector("#gate details.setup")?.insertAdjacentHTML(
+  $("gate-body").insertAdjacentHTML(
     "beforeend",
     `<p class="fine waiting" id="reaching">if your browser asks to reach devices on your network, allow it: that's how this page finds zen</p>`,
   );
@@ -178,7 +179,7 @@ function openIt() {
   watch();
   setTimeout(() => {
     const note = document.getElementById("reaching");
-    if (g === opening && note && !$("gate").hidden) note.textContent = "zen hasn't answered yet. Not installed? Download it above.";
+    if (g === opening && note && !$("gate").hidden) note.textContent = "zen hasn't answered yet. Is it installed?";
   }, 15000);
 }
 
@@ -193,6 +194,7 @@ function install(state: "new" | "closed" = known() ? "closed" : "new") {
     (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(!code.hidden));
   });
   document.getElementById("have-it")?.addEventListener("click", openIt);
+  document.getElementById("open-zen")?.addEventListener("click", openIt);
   if (state !== "new") watch();
 }
 
