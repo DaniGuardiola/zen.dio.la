@@ -234,6 +234,7 @@ async function enter() {
   store.set("zen:known", "1");
   companion = h;
   clearInterval(watching);
+  opening++; // zen answered: an "opening" still waiting has nothing more to say
   if (cmp(h.version, MIN_COMPANION) < 0) {
     if (h.install === "brew") {
       gate(`<p>Your zen (${h.version}) is too old for this room.</p><button class="primary" id="update">update now</button>`, false);
