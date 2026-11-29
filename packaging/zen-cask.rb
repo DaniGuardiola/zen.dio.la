@@ -28,12 +28,4 @@ cask "zen-dio-la" do
     "~/Library/Logs/zen",
     "~/Library/Preferences/la.dio.zen.plist",
   ]
-
-  caveats <<~EOS
-    zen lives in the menu bar; open it and it opens https://zen.dio.la
-    The monk speaks through Claude Code: install it and sign in first.
-
-    Coming from the old formula? Stop and remove it first:
-      brew services stop daniguardiola/tap/zen && brew uninstall daniguardiola/tap/zen
-  EOS
 end
