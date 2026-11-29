@@ -13,15 +13,24 @@ monk itself is Claude.
 
 ## Play
 
-Open **https://zen.dio.la**. It needs a small companion on your Mac (Apple Silicon) and
-[Claude Code](https://claude.com/claude-code), installed and signed in. Either
-[download zen for Mac](https://github.com/DaniGuardiola/zen.dio.la/releases/latest/download/zen.dmg)
-(a menu bar app; open it and it opens the room), or use Homebrew:
+Open **https://zen.dio.la**. It needs zen on your Mac (Apple Silicon, macOS 13 or newer) and
+[Claude Code](https://claude.com/claude-code), installed and signed in.
+[Download zen for Mac](https://github.com/DaniGuardiola/zen.dio.la/releases/latest/download/zen.dmg),
+open it, and it offers to move itself to Applications and opens the room. Or the same app
+with Homebrew:
 
 ```sh
-brew install daniguardiola/tap/zen
-brew services start daniguardiola/tap/zen
+brew install --cask daniguardiola/tap/zen-dio-la
 ```
+
+zen lives in the menu bar and opens at login (uncheck "Open at Login" in its menu to stop
+that). Its ensō says what it's doing: faint and breathing while it gets ready, plain when
+ready, a dot while you sit, a "!" when it needs you; the menu says it in words, puts the voice
+to sleep to free its memory, and offers updates. Opening zen again, or a `zen://open` link,
+opens the room. Logs: hold ⌥ in the menu for "Show Logs" (`~/Library/Logs/zen/companion.log`).
+
+(The old `daniguardiola/tap/zen` formula is deprecated: `brew services stop daniguardiola/tap/zen
+&& brew uninstall daniguardiola/tap/zen`, then install the cask. Sittings are kept.)
 
 The page finds zen by itself once it runs, then gets everything ready on a dark screen
 before you sit: it checks Claude is signed in, installs the voice and downloads its models
@@ -62,8 +71,8 @@ Vite dev server origin.
 | `companion/src/server.ts` | Loopback HTTP + WebSocket, origin allowlist, `/health`, `/update`, serves the page. |
 | `speech/server.py` | Local STT (NVIDIA Parakeet Unified EN 0.6B streaming via transcribe.cpp on Metal, Silero VAD for start/stop) + TTS (Breeze TTS 2 on MLX: every sentence is cloned from a short clip in `speech/voice/` (`voices.json` lists them: the elder, designed once from a description, and Watts); word timings from the Qwen3 forced aligner). |
 | `web/` | The page: canvas sky, the monk's words revealed at speaking pace, mic capture, playback that knows which word you heard last. |
-| `packaging/zen.rb`, `scripts/release.sh` | Homebrew formula for `daniguardiola/tap` + signed, notarized release (tarball and `.dmg`). |
-| `macos/` | `zen.app`: a menu bar app that runs the companion (open, open at login, quit), its icon and entitlements. |
+| `scripts/release.sh`, `scripts/publish.sh`, `packaging/` | Signed, notarized `zen.dmg`; GitHub release + Homebrew cask `zen-dio-la` for `daniguardiola/tap` (`zen-cask.rb`; `zen.rb` is the deprecated formula). |
+| `macos/` | `zen.app`: the menu bar app that runs the companion and shows its state (polls `/health`), its icon and entitlements. |
 
 ## How it keeps the monk honest
 
@@ -97,24 +106,22 @@ the monk is saying is treated as echo.
   By hand: `(cd web && bun run build) && bunx wrangler deploy`.
 - Companion: bump `companion/package.json` (and `LATEST_COMPANION` in `web/src/main.ts`),
   run `scripts/release.sh` (signs with your Developer ID and notarizes with the `zen`
-  notarytool profile; see the script), attach the tarball, `zen.dmg` and `SHA256SUMS` to a
-  GitHub release `v<version>`, and update `Formula/zen.rb` in `daniguardiola/homebrew-tap`.
+  notarytool profile; see the script), then `scripts/publish.sh "notes"`: GitHub release
+  `v<version>` with `zen.dmg` and `SHA256SUMS`, and `Casks/zen-dio-la.rb` in
+  `daniguardiola/homebrew-tap` (version + sha256).
 
-## Install and updates (Homebrew)
+## Install and updates
 
-`scripts/release.sh` builds `dist/zen-<v>-darwin-arm64.tar.gz` (compiled companion,
-page, speech sidecar) and its sha256. Publish it as a GitHub release, then copy
-`packaging/zen.rb` into the tap as `Formula/zen.rb`. Users:
+One install: `zen.app` from `zen.dmg`, by hand or as the Homebrew cask `zen-dio-la` (the
+token can't be `zen`: Homebrew's own cask `zen` is Zen Browser). The app checks GitHub's
+latest release at launch and every 12 h and offers "Update to X…" in its menu (it downloads
+the new `zen.dmg`); cask installs also update with `brew upgrade`.
 
-```sh
-brew install daniguardiola/tap/zen && brew services start daniguardiola/tap/zen
-```
-
-zen.dio.la checks `/health`: missing companion → install instructions; too old → an
-"update now" button (`POST /update` runs `brew upgrade` + `brew services restart`). The
-page reaches the companion via Chrome's Local Network Access (`loopback-network`
-permission, asked on the "enter" click). The companion only accepts the zen.dio.la
-origin and its own.
+zen.dio.la checks `/health`: missing companion → install instructions; too old → a new
+`zen.dmg` (or, for the old formula, "update now": `POST /update` runs `brew upgrade` +
+`brew services restart`). The page reaches the companion via Chrome's Local Network Access
+(`loopback-network` permission, asked on the "enter" click). The companion only accepts
+the zen.dio.la origin and its own.
 
 The monk runs through the visitor's own signed-in Claude Code. That is fine for you and
 friends; for a public release, Anthropic's terms don't allow third-party products to
@@ -128,4 +135,4 @@ offer claude.ai login, so ship an `ANTHROPIC_API_KEY` path or get approval first
 - A second, cheap "examiner" pass that checks each `dissolve_view` against the transcript.
 - Tibetan-debate flourishes: a soft clap when a consequence lands; a "tsa" when the
   visitor contradicts a recorded commitment.
-- Optional `.dmg` with a menu bar app; other backends behind the same tool surface.
+- Other backends behind the same tool surface.

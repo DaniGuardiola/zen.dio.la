@@ -1,10 +1,15 @@
-# Copy into daniguardiola/homebrew-tap as Formula/zen.rb (scripts/release.sh prints the sha256).
+# daniguardiola/homebrew-tap: Formula/zen.rb. Deprecated: zen is now one app, installed with the
+# cask (packaging/zen-cask.rb). Frozen at the last release that shipped a tarball; it stays so
+# that existing installs keep working and `brew upgrade` / `brew info` tell them where to go.
 class Zen < Formula
   desc "Companion for zen.dio.la: a quiet conversation with a Madhyamaka monk"
   homepage "https://zen.dio.la"
   url "https://github.com/DaniGuardiola/zen.dio.la/releases/download/v0.4.1/zen-0.4.1-darwin-arm64.tar.gz"
-  sha256 "REPLACE_WITH_SHA256" # from scripts/release.sh
+  sha256 "853d4b023f9869b781f7d99ba4c24488dcfc7469852e968573b1f69aab874b47"
   license "MIT"
+
+  deprecate! date: "2026-11-29", because: "is now the zen menu bar app, a cask",
+             replacement_cask: "daniguardiola/tap/zen-dio-la"
 
   depends_on arch: :arm64
   depends_on :macos
@@ -30,7 +35,13 @@ class Zen < Formula
 
   def caveats
     <<~EOS
-      Start the companion, then open https://zen.dio.la
+      zen is now a menu bar app that shows what it's doing and tells you when it can update.
+      Move to it (your sittings stay in ~/Library/Application Support/zen):
+        brew services stop daniguardiola/tap/zen
+        brew uninstall daniguardiola/tap/zen
+        brew install --cask daniguardiola/tap/zen-dio-la
+
+      Until then: start the companion, then open https://zen.dio.la
         brew services start daniguardiola/tap/zen
 
       The monk speaks through Claude Code: install it and sign in first.
