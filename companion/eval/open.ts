@@ -93,9 +93,10 @@ async function visit(n: number, log: object[]) {
   let tools: { name: string; input: unknown }[] = [];
   try {
     const msgs = await getSessionMessages(v.sessionId!, { dir: DATA_DIR });
+    const seen = new Set<string>();
     tools = msgs.flatMap((m) => {
       const c = (m.message as { content?: unknown })?.content;
-      return Array.isArray(c) ? c.filter((b) => b?.type === "tool_use").map((b) => ({ name: String(b.name).replace(/^mcp__zen__/, ""), input: b.input })) : [];
+      return Array.isArray(c) ? c.filter((b) => b?.type === "tool_use" && !seen.has(b.id) && seen.add(b.id)).map((b) => ({ name: String(b.name).replace(/^mcp__zen__/, ""), input: b.input })) : [];
     });
   } catch {}
   log.push({ visit: v.id, transcript: v.transcript, events, tools, ms: timings, memories: loadOpen().memories, stars: loadOpen().stars });

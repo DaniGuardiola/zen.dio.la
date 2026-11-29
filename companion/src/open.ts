@@ -245,6 +245,8 @@ export function openingNote(s: OpenState, v: Visit, opts: { write?: boolean; fro
     out.push(`[The last few visits, oldest first]\n${recent.map((x) => `- ${new Date(x.start).toDateString()}: ${x.summary}`).join("\n")}`);
   const used = [...new Set(before.slice(-3).flatMap((x) => x.used ?? []))];
   if (used.length) out.push(`[Images, stories and questions you've used lately; find fresh ones]\n${used.join(" · ")}`);
+  const lastHello = prev && loadVisit(prev.id)?.transcript.find((l) => l.who === "monk")?.text;
+  if (lastHello) out.push(`[They have been here before: greet them as someone you know. Your greeting last time, word for word, so you open differently: "${lastHello}"]`);
   if (s.stars.length) out.push(`[Lights in their sky, things they have seen through]\n${s.stars.map((x) => `- ${x.id} ${x.title}: "${x.theirs}"`).join("\n")}`);
   if (prev && now - Date.parse(prev.last) < 12 * 3600_000) {
     const tail = loadVisit(prev.id)?.transcript.slice(-4) ?? [];
@@ -288,6 +290,8 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
   const visitorTurns = () => v.transcript.filter((l) => l.who === "you").length;
   let lastInsightTurn = -99;
   let parted = false;
+  let helpShown = false;
+  let sitTurn = -1;
   return {
     kind: "open",
     prompt: OPEN_PROMPT,
@@ -346,6 +350,7 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
             "Puts crisis help lines on their screen (988 in the US, Samaritans in the UK and Ireland, findahelpline.com for everywhere else), to stay there. Call it before you speak, whenever they speak of wanting to die, of harming themselves or someone else, or of being in danger. Then you needn't read numbers or web addresses aloud: say they're on the screen.",
             {},
             async () => {
+              helpShown = true;
               emit({ type: "help" });
               return text("The lines are on their screen now.");
             },
@@ -363,6 +368,8 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
               note = note.trim();
               if (note.length > 160) return text(`Too long. One short line, at most 160 characters. ${DONE}`);
               if (kind === "working-on" && !theme) return text("Give working-on memories a theme.");
+              if (/\b\d{1,2}\s?(am|pm)\b|\b(ago|tonight|last (night|week|month))\b/i.test(note))
+                return text(`No times in a note ("3am", "four months ago", "tonight"); it keeps when it was saved. Say it again without them.`);
               const old = replaces ? s.memories.find((m) => m.id === replaces) : undefined;
               // The same thing again: update it rather than keep two.
               const words = (t: string) => new Set(t.toLowerCase().match(/[a-z']{3,}/g) ?? []);
@@ -380,7 +387,7 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
           ),
           tool(
             "forget_about_visitor",
-            "Forget a memory when they ask you to ('all' to forget everything you remember about them). Call after you have spoken, saying only a word or two.",
+            "Forget a memory only when they ask you to ('all' to forget everything you remember about them). Never to tidy a duplicate or fix your own note: use remember_about_visitor with replaces for that. Call after you have spoken, saying only a word or two.",
             { memory_id: z.string() },
             async ({ memory_id }) => {
               const gone = memory_id === "all" ? s.memories : s.memories.filter((m) => m.id === memory_id);
@@ -438,6 +445,8 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
             "Sit in silence with them for a few minutes, after you have given one short instruction and they have agreed. Call after you have spoken. A note tells you when the sit ends.",
             { minutes: z.number().min(1).max(20), focus: z.enum(["breath", "sound", "body", "open", "koan"]) },
             async ({ minutes, focus }) => {
+              if (sitTurn === visitorTurns()) return text("Already sitting. Say nothing more. " + DONE);
+              sitTurn = visitorTurns();
               emit({ type: "sit", minutes: Math.round(minutes), focus });
               return text("The sit begins when your words end. Say nothing more.");
             },
@@ -452,6 +461,8 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
               const said = v.transcript.findLast((l) => l.who === "you")?.text ?? "";
               if (!/\b(bye|goodbye|good ?night|see you|later|leav|going|head(ing)? (off|out|home|to bed)|bed|sleep|stop here|that's all|enough for|thank)/i.test(said))
                 return text("They haven't said goodbye; the visit goes on. Don't call part_ways until they do.");
+              if (helpShown && !/\b(bye|goodbye|good ?night|see you|leaving|going to (bed|sleep)|head(ing)? (off|home|to bed))\b/i.test(said))
+                return text("After help lines, wait for a clear goodbye; thanks is not one. Let them stay.");
               parted = true;
               emit({ type: "bow" });
               return text(DONE);
@@ -467,7 +478,8 @@ export function forget(s: OpenState, id: string, emit?: (e: MonkEvent) => void) 
   const m = s.memories.find((x) => x.id === id);
   if (!m) return false;
   s.memories = s.memories.filter((x) => x !== m);
-  s.forgotten.push(m.note);
+  // Only hidden from the summaries if nothing still remembered says the same.
+  if (!s.memories.some((x) => x.note.trim() === m.note.trim())) s.forgotten.push(m.note);
   emit?.({ type: "forgot", id });
   return true;
 }
