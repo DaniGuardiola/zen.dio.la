@@ -29,6 +29,18 @@ function save() {
   } catch {}
 }
 
+let resync = () => {};
+
+/** Change a sound setting from elsewhere (the way in): applied, remembered, and shown in the panel. */
+export function setSound(key: "ambience" | "room", on: boolean) {
+  prefs[key] = on;
+  applyPrefs();
+  save();
+  resync();
+}
+
+export const sound = () => ({ ambience: prefs.ambience, room: prefs.room });
+
 export function mountControls(el: HTMLElement) {
   load();
   applyPrefs();
@@ -67,5 +79,6 @@ export function mountControls(el: HTMLElement) {
   };
   amb.onclick = () => ((prefs.ambience = !prefs.ambience), sync());
   room.onclick = () => ((prefs.room = !prefs.room), sync());
+  resync = sync;
   sync();
 }

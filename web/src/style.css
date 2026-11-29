@@ -962,6 +962,64 @@ body.voice #say:focus-within #words::placeholder {
   min-height: 1.4em;
 }
 
+/* How to sit: a few quiet rows of choices, the current one bright, then "start". */
+#pf-how {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+  animation: appear 0.8s ease;
+}
+
+#gate .how {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 0.2rem 1.1rem;
+}
+
+#gate .how[hidden] {
+  display: none;
+}
+
+#gate .how .label {
+  width: 100%;
+  font-size: 0.85rem;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  color: var(--soft);
+}
+
+#gate .how button {
+  padding: 0.15rem 0;
+  border-bottom: 1px solid transparent;
+  color: var(--dim);
+  font-size: 1.05rem;
+  transition: color 0.4s, border-color 0.4s;
+}
+
+#gate .how button:hover {
+  color: var(--ink);
+}
+
+#gate .how button.on {
+  color: var(--ink);
+  border-bottom-color: var(--dim);
+}
+
+#gate #start {
+  margin-top: 1rem;
+}
+
+/* Longer tips wrap. */
+[data-tip-wrap]::after {
+  width: max-content;
+  max-width: min(17rem, 80vw);
+  white-space: normal;
+  text-align: center;
+}
+
 /* Updating zen: the same thin bar, and the choice to never be asked again. */
 #gate .bar {
   width: min(16rem, 70vw);

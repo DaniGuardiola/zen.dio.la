@@ -1,7 +1,7 @@
 import { Sky, type Star } from "./sky.ts";
 import { Player, startMic, bell, audio } from "./audio.ts";
 import { startAmbience, stopAmbience, setPresent } from "./fx.ts";
-import { mountControls } from "./controls.ts";
+import { mountControls, setSound, sound } from "./controls.ts";
 
 /** Companion versions this page can talk to. (The newest one released is asked of GitHub:
  * an older zen is updated before going in.) */
@@ -494,7 +494,9 @@ function preflight(h: Health) {
   // Which room the door opens to: where they last sat; after the path's silence, the open room.
   const first: Room = !canOpen ? "path" : (prefs.room ?? (h.sitting?.silence ? "open" : "path"));
   const begun = (r: Room) => (r === "path" ? !!h.sitting?.lines && !h.sitting.silence : !!h.open?.visits);
-  const other: Room = first === "path" ? "open" : "path";
+  // Two steps: "sit" (once the room is ready), then how to sit (where, by voice or in
+  // writing, which voice, which mind), remembered from last time, and "start", or
+  // "continue" where they left off.
   gate(`
     <p id="pf-status" class="fine">preparing the room</p>
     <div id="pf-bar" class="bar" hidden><i></i></div>
@@ -505,10 +507,16 @@ function preflight(h: Health) {
       <p class="fine" id="pf-after" hidden>this page carries on once you're signed in</p>
       <div class="prep-actions"><button class="quiet" id="pf-retry" hidden>try again</button><button class="quiet" id="pf-write" hidden>write instead</button></div>
     </div>
-    <button class="primary" id="sit" hidden>${begun(first) ? "return" : "sit"}</button>
-    <button class="link" id="sit-other" hidden>${canOpen ? `or ${ROOM_WORDS[other]}` : ""}</button>
-    <button class="link" id="pf-mode" hidden></button>
-    <button class="link" id="pf-early" hidden>write while the voice arrives</button>`);
+    <button class="primary" id="sit" hidden>sit</button>
+    <div id="pf-how" hidden>
+      <div class="how" id="how-room"></div>
+      <div class="how" id="how-mode"></div>
+      <div class="how" id="how-voice"></div>
+      <div class="how" id="how-mind"></div>
+      <div class="how" id="how-sound"></div>
+      <button class="primary" id="start" hidden></button>
+      <button class="link" id="pf-early" hidden>write while the voice arrives</button>
+    </div>`);
 
   let mic: Step | undefined;
   const askMic = () => {
@@ -522,15 +530,92 @@ function preflight(h: Health) {
   let retry = false;
   let ready = false;
   let stuckOn: string | undefined;
+  let room_: Room = first;
+  let choosing = false; // on the second step
 
-  const mode = $("pf-mode");
-  const syncMode = () => (mode.textContent = prefs.mode === "speak" ? "write instead" : "speak instead");
-  syncMode();
-  mode.onclick = () => {
-    prefs.mode = prefs.mode === "speak" ? "write" : "speak";
+  /** One row of choices; `tip`s say a little more on hover. */
+  const row = (id: string, label: string, list: { id: string; name: string; tip?: string }[], current: string, pick: (id: string) => void) => {
+    const el_ = $(id);
+    el_.hidden = list.length < 2;
+    el_.innerHTML = `<span class="label">${label}</span>`;
+    for (const c of list) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = c.name;
+      b.classList.toggle("on", c.id === current);
+      if (c.tip) {
+        b.dataset.tip = c.tip;
+        b.dataset.tipWrap = "";
+      }
+      b.onclick = () => {
+        pick(c.id);
+        draw();
+      };
+      el_.append(b);
+    }
+  };
+  const ROOMS = [
+    { id: "path", name: "walk the path", tip: "He takes apart what you hold to be true, one view at a time. Each one seen through becomes a star. It ends in silence." },
+    { id: "open", name: "talk", tip: "Talk about anything, for as long as you like. He remembers you from one visit to the next." },
+  ];
+  function draw() {
+    if (canOpen) row("how-room", "where", ROOMS, room_, (id) => (room_ = id as Room));
+    else $("how-room").hidden = true;
+    row(
+      "how-mode",
+      "how",
+      [
+        { id: "speak", name: "voice", tip: "Speak, and hear him." },
+        { id: "write", name: "text", tip: "Write, and read him." },
+      ],
+      prefs.mode,
+      (id) => {
+        prefs.mode = id as Prefs["mode"];
+        savePrefs(prefs);
+        if (prefs.mode === "speak" && !mic) askMic();
+        tick();
+      },
+    );
+    const voices = (h.voices ?? []).map((c) => ({ id: c.id, name: c.name, tip: c.note }));
+    row("how-voice", "voice", voices, prefs.voice ?? h.defaultVoice ?? "", (id) => {
+      prefs.voice = id;
+      savePrefs(prefs);
+    });
+    if (prefs.mode !== "speak") $("how-voice").hidden = true;
+    const minds = (h.models ?? []).map((c) => ({ id: c.id, name: c.name, tip: c.note }));
+    row("how-mind", "mind", minds, prefs.model ?? h.defaultModel ?? "", (id) => {
+      prefs.model = id;
+      savePrefs(prefs);
+    });
+    // Sound: each one on (bright) or off, independently.
+    const snd = $("how-sound");
+    snd.hidden = false;
+    snd.innerHTML = `<span class="label">sound</span>`;
+    const SOUNDS = [
+      { key: "ambience" as const, name: "room tone", tip: "A low hush under everything, like the air of a quiet room." },
+      { key: "room" as const, name: "echo", tip: "His voice, and the bell, in a small room of wood and stone." },
+    ];
+    for (const x of SOUNDS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = x.name;
+      b.dataset.tip = x.tip;
+      b.dataset.tipWrap = "";
+      b.classList.toggle("on", sound()[x.key]);
+      b.setAttribute("aria-pressed", String(sound()[x.key]));
+      b.onclick = () => {
+        setSound(x.key, !sound()[x.key]);
+        draw();
+      };
+      snd.append(b);
+    }
+    $("start").textContent = begun(room_) ? "continue" : "start";
+  }
+
+  $("pf-write").onclick = () => {
+    prefs.mode = "write";
     savePrefs(prefs);
-    syncMode();
-    if (prefs.mode === "speak" && !mic) askMic();
+    draw();
     tick();
   };
   $("pf-retry").onclick = () => {
@@ -538,14 +623,18 @@ function preflight(h: Health) {
     if (mic && mic.state !== "ready") askMic();
     tick();
   };
-  $("pf-write").onclick = () => sit(first, "write");
-  $("pf-early").onclick = () => sit(first, "write", false);
+  $("pf-early").onclick = () => sit(room_, "write", false);
   $("pf-terminal").onclick = async () => {
     const r = await fetch(`${COMPANION}/terminal`, { method: "POST", targetAddressSpace: "loopback" } as RequestInit).catch(() => undefined);
     if (!r?.ok) $("pf-cmd").setAttribute("open", "");
   };
-  $("sit").onclick = () => ready && sit(first, prefs.mode);
-  $("sit-other").onclick = () => canOpen && sit(other, prefs.mode === "speak" && !ready ? "write" : prefs.mode, !!ready);
+  $("sit").onclick = () => {
+    choosing = true;
+    audio().resume(); // a click: the monk may be heard from here on
+    draw();
+    tick();
+  };
+  $("start").onclick = () => ready && sit(room_, prefs.mode);
 
   /** In. `keep`: remember this as how they sit (not when it's only for now). */
   function sit(r: Room, how: Prefs["mode"], keep = true) {
@@ -589,12 +678,13 @@ function preflight(h: Health) {
     // Something to do and something still under way can both show: fix the one while the other carries on.
     status.hidden = !busy || (!!stuck && busy[0] !== "voice");
     $("pf-need").hidden = !stuck;
-    $("sit").hidden = !ready;
-    $("sit-other").hidden = !ready || !canOpen;
-    $("pf-mode").hidden = !ready && !(stuck && stuck[0] === "mic");
     const claudeOk = r.monk.state === "ready";
+    // First step: "sit" as soon as the monk can answer (the voice may still be on its way).
+    $("sit").hidden = choosing || !claudeOk;
+    $("pf-how").hidden = !choosing;
+    $("start").hidden = !ready;
     // The voice is the slow part, the first time: they can go in and write meanwhile.
-    $("pf-early").hidden = !(claudeOk && speak && busy?.[0] === "voice" && !stuck);
+    $("pf-early").hidden = !(choosing && claudeOk && speak && busy?.[0] === "voice" && !stuck);
     if (stuck && stuckOn !== stuck[1].message) {
       stuckOn = stuck[1].message;
       const isClaude = stuck[0] === "claude";
