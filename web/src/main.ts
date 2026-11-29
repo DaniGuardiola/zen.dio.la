@@ -115,10 +115,26 @@ const HOMEBREW = `<details class="brew"><summary>or with Homebrew</summary><code
 
 const LANDING = `
   <p>An old Zen monk is here. Ready to talk?</p>
-  <a class="primary" id="download" href="${DMG}">download for Mac</a>
-  <p class="fine">for Apple Silicon Macs · it uses your Claude account</p>
-  <a class="quiet" id="have-it" href="zen://open">already have zen? open it</a>
-  ${HOMEBREW}`;
+  <details class="setup">
+    <summary>set up zen</summary>
+    <ol class="steps">
+      <li>
+        <span>Download zen.</span>
+        <a class="primary" id="download" href="${DMG}">download for Mac</a>
+        ${HOMEBREW}
+      </li>
+      <li>
+        <span>Drag it into Applications and open it.</span>
+        <em>it lives in your menu bar</em>
+      </li>
+      <li id="step-back">
+        <span>Come back to this page.</span>
+        <em>if your browser asks to reach devices on your network, allow it: that's how it finds zen</em>
+      </li>
+    </ol>
+    <p class="fine">for Apple Silicon Macs · it uses your Claude account</p>
+    <a class="quiet" id="have-it" href="zen://open">already have zen? open it</a>
+  </details>`;
 
 const NOT_MAC = `
   <p>An old Zen monk is here. Ready to talk?</p>
@@ -142,7 +158,7 @@ function watch() {
   }, 2000) as unknown as number;
 }
 
-/** The download has started: the same screen says what's next, and waits for zen. */
+/** The download has started: the same screen marks it, and waits for zen. */
 function downloaded() {
   const link = document.getElementById("download");
   if (!link || link.dataset.done) return; // clicked again: it just downloads again
@@ -150,15 +166,7 @@ function downloaded() {
   link.textContent = "downloaded";
   document.getElementById("have-it")?.remove();
   document.querySelector("#gate details.brew")?.remove();
-  const fine = $("gate-body").querySelector<HTMLElement>(".fine");
-  if (fine) {
-    fine.textContent = "open zen.dmg, drag zen into Applications, then open it";
-    fine.insertAdjacentHTML(
-      "afterend",
-      `<p class="fine">if your browser asks to reach devices on your network, allow it: that's how this page finds zen</p>
-       <p class="fine waiting">the room opens by itself once zen is running</p>`,
-    );
-  }
+  document.getElementById("step-back")?.insertAdjacentHTML("beforeend", `<em class="waiting">the room opens by itself once zen is running</em>`);
   watch();
 }
 

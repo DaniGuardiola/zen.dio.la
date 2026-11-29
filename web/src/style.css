@@ -437,6 +437,103 @@ button {
   color: var(--ink);
 }
 
+/* The first screen: one way in, and the steps only once asked for. */
+#gate details.setup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+#gate details.setup > summary {
+  display: inline-block;
+  margin-top: 0.6rem;
+  padding: 0.5rem 1.4rem;
+  border: 1px solid var(--dim);
+  border-radius: 999px;
+  color: var(--ink);
+  font-style: normal;
+  transition: border-color 0.4s;
+}
+
+#gate details.setup > summary:hover {
+  border-color: var(--ink);
+}
+
+#gate details.setup[open] > summary {
+  display: none;
+}
+
+#gate details.setup[open] > :not(summary) {
+  animation: appear 0.8s ease;
+}
+
+#gate ol.steps {
+  list-style: none;
+  counter-reset: step;
+  margin: 0.4rem auto 1.4rem;
+  padding: 0;
+  width: min(23rem, 100%);
+  text-align: left;
+}
+
+#gate ol.steps li {
+  counter-increment: step;
+  position: relative;
+  max-width: none;
+  margin: 0 0 1.3rem;
+  padding-left: 2.2rem;
+  color: var(--ink);
+}
+
+#gate ol.steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0.05rem;
+  width: 1.4rem;
+  height: 1.4rem;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.85rem;
+  color: var(--soft);
+}
+
+#gate ol.steps li > span {
+  display: block;
+}
+
+#gate ol.steps em {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.95rem;
+  color: var(--soft);
+}
+
+#gate ol.steps em.waiting {
+  color: var(--dim);
+}
+
+#gate ol.steps a.primary {
+  margin: 0.7rem 0 0.2rem;
+}
+
+#gate ol.steps details.brew {
+  margin-top: 0.4rem;
+  font-size: 0.95rem;
+  color: var(--soft);
+}
+
+#gate ol.steps details.brew code {
+  margin-left: 0;
+}
+
+#gate details.setup > .fine {
+  margin-bottom: 0.6rem;
+}
+
 #gate a.primary {
   display: inline-block;
   text-decoration: none;
