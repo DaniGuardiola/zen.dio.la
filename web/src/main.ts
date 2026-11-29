@@ -519,14 +519,16 @@ function preflight(h: Health) {
     </div>`);
 
   let mic: Step | undefined;
+  let micAt = 0;
   const askMic = () => {
     mic = { state: "checking" };
+    micAt = Date.now();
     micPermission().then((m) => {
       mic = m;
       tick();
     });
   };
-  if (prefs.mode === "speak") askMic();
+  // The microphone is asked for once they've chosen to sit (not the moment the page opens).
   let retry = false;
   let ready = false;
   let stuckOn: string | undefined;
@@ -630,6 +632,7 @@ function preflight(h: Health) {
   };
   $("sit").onclick = () => {
     choosing = true;
+    if (prefs.mode === "speak" && !mic) askMic();
     audio().resume(); // a click: the monk may be heard from here on
     draw();
     tick();
@@ -669,14 +672,16 @@ function preflight(h: Health) {
     retry = false;
     if (run !== preparing) return;
     const steps: ["claude" | "voice" | "mic", Step][] = [["claude", r.monk]];
-    if (speak) steps.push(["voice", r.voice ?? { state: "checking" }], ["mic", mic ?? { state: "checking" }]);
+    if (speak) steps.push(["voice", r.voice ?? { state: "checking" }]);
+    if (speak && choosing) steps.push(["mic", mic ?? { state: "checking" }]);
     const stuck = steps.find(([, st]) => st.state === "needed" || st.state === "error");
     const busy = steps.find(([, st]) => st.state === "checking" || st.state === "working");
     ready = !busy && !stuck;
     const status = $("pf-status");
     const bar = $("pf-bar");
     // Something to do and something still under way can both show: fix the one while the other carries on.
-    status.hidden = !busy || (!!stuck && busy[0] !== "voice");
+    // (Only ask for the microphone in words if the browser is actually asking: a moment's wait.)
+    status.hidden = !busy || (!!stuck && busy[0] !== "voice") || (busy[0] === "mic" && Date.now() - micAt < 800);
     $("pf-need").hidden = !stuck;
     const claudeOk = r.monk.state === "ready";
     // First step: "sit" as soon as the monk can answer (the voice may still be on its way).

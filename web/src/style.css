@@ -1015,9 +1015,13 @@ body.voice #say:focus-within #words::placeholder {
 /* Longer tips wrap. */
 [data-tip-wrap]::after {
   width: max-content;
-  max-width: min(17rem, 80vw);
+  max-width: min(18rem, 80vw);
+  padding: 0.55rem 0.9rem;
+  line-height: 1.45;
   white-space: normal;
-  text-align: center;
+  text-align: justify;
+  text-align-last: center;
+  hyphens: auto;
 }
 
 /* Updating zen: the same thin bar, and the choice to never be asked again. */
