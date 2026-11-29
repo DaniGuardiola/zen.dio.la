@@ -63,7 +63,7 @@ export type OpenState = {
 };
 
 export type OpenCheckpoint = { lines: number; session: string; at: string; memories: string[]; stars: string[] };
-export type Visit = { id: string; start: string; last: string; sessionId?: string; resumeAt?: string; transcript: Line[]; checkpoints: OpenCheckpoint[]; bell?: boolean; notes?: string[] };
+export type Visit = { id: string; start: string; last: string; sessionId?: string; resumeAt?: string; transcript: Line[]; checkpoints: OpenCheckpoint[]; bell?: boolean; help?: boolean; notes?: string[] };
 
 const DIR = join(DATA_DIR, "open");
 const FILE = join(DIR, "open.json");
@@ -312,7 +312,7 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
   const visitorTurns = () => v.transcript.filter((l) => l.who === "you").length;
   let lastInsightTurn = -99;
   let parted = false;
-  let helpShown = false;
+  let helpShown = !!v.help;
   let sitTurn = -1;
   let savedTurn = -1;
   let hourNamed = v.transcript.some((l) => l.who === "monk" && HOUR.test(l.text));
@@ -399,6 +399,8 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
             {},
             async () => {
               helpShown = true;
+              v.help = true; // (stays up through a reload)
+              touch();
               emit({ type: "help" });
               return text("The lines are on their screen now.");
             },

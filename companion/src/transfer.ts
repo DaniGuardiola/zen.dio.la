@@ -75,8 +75,8 @@ export function exportAll(s: Sitting, o: OpenState): SavedZen {
     format: 2,
     saved: new Date().toISOString(),
     ...(s.transcript.length ? { path: { sitting: s, sessions: sessionsOf([s]) } } : {}),
-    // (What they asked to forget stays out of the file.)
-    ...(visits.length || o.memories.length || o.stars.length ? { open: { state: { ...o, forgotten: [], scrubbed: 0 }, visits, sessions: sessionsOf(visits) } } : {}),
+    // What they asked to forget goes too: the other Mac must keep leaving it out of its notes.
+    ...(visits.length || o.memories.length || o.stars.length ? { open: { state: { ...o, scrubbed: 0 }, visits, sessions: sessionsOf(visits) } } : {}),
   };
 }
 
@@ -187,7 +187,15 @@ function checkOpen(x: NonNullable<SavedZen["open"]>): { state: Partial<OpenState
     .filter((v) => /^[0-9A-Za-z-]+$/.test(v.id));
   const files = (x.visits ?? []).filter((v): v is Visit => obj(v) && typeof v.id === "string" && /^[0-9A-Za-z-]+$/.test(v.id) && Array.isArray(v.transcript) && Array.isArray(v.checkpoints));
   return {
-    state: { memories, stars, visits, next: Number(st.next) || memories.length + 1, forgotten: [], arc: str(st.arc, 1400) },
+    state: {
+      memories,
+      stars,
+      visits,
+      next: Number(st.next) || memories.length + 1,
+      forgotten: Array.isArray(st.forgotten) ? st.forgotten.filter((f) => typeof f === "string").slice(-50).map((f) => str(f, 300)) : [],
+      scrubbed: 0,
+      arc: str(st.arc, 1400),
+    },
     visits: files.map((v) => ({ ...v, transcript: v.transcript.filter((l) => obj(l) && typeof l.text === "string") })),
   };
 }

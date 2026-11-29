@@ -35,12 +35,21 @@ async function ask(prompt: string): Promise<Record<string, unknown>> {
 
 const forgetting = (s: OpenState) => (s.forgotten.length ? s.forgotten.map((f) => `"${f}"`).join("; ") : "nothing");
 
+// Summaries and scrubs take turns, one at a time: a scrub always comes after every summary
+// written before it, and reads the arc and the summaries as they are by then.
+let queue: Promise<unknown> = Promise.resolve();
+function inTurn<T>(job: () => Promise<T>): Promise<T> {
+  const next = queue.then(job);
+  queue = next.catch(() => {});
+  return next;
+}
+
 /** Write the summary of a finished visit (once; later calls wait for the same one). */
 export function summarize(s: OpenState, info: VisitInfo, live: () => OpenState): Promise<void> {
   if (info.summary || info.lines < 2) return Promise.resolve();
   const busy = running.get(info.id);
   if (busy) return busy;
-  const job = run(s, info, live).finally(() => running.delete(info.id));
+  const job = inTurn(() => (info.summary ? Promise.resolve() : run(s, info, live))).finally(() => running.delete(info.id));
   running.set(info.id, job);
   return job;
 }
@@ -49,6 +58,7 @@ async function run(s: OpenState, info: VisitInfo, live: () => OpenState) {
   const v = loadVisit(info.id);
   if (!v?.transcript.length) return;
   const talk = v.transcript.map((l) => `${l.who === "you" ? "visitor" : "monk"}: ${l.text}`).join("\n").slice(-24000);
+  const upto = s.forgotten.length;
   try {
     const j = await ask(`${PROMPT}
 
@@ -63,19 +73,22 @@ ${talk}`);
     if (typeof j.summary === "string") info.summary = j.summary.slice(0, 800);
     if (Array.isArray(j.used)) info.used = j.used.filter((x): x is string => typeof x === "string").slice(0, 8);
     if (typeof j.arc === "string" && j.arc.trim()) s.arc = j.arc.slice(0, 1400);
+    // Something was forgotten while this was being written: it has to be scrubbed again, this summary too.
+    if (s.forgotten.length > upto) s.scrubbed = Math.min(s.scrubbed ?? 0, upto);
     saveOpen(s);
     console.log(`[open] remembered the visit of ${info.id}`);
+    if ((s.scrubbed ?? 0) < s.forgotten.length) void scrub(s, live);
   } catch (e) {
     console.warn("[open] could not summarize a visit:", e);
   }
 }
 
-let scrubbing: Promise<void> | undefined;
-
-/** Rewrite the arc and the summaries without what the visitor asked to forget. */
+/** Rewrite the arc and the summaries without what the visitor asked to forget. (Whatever
+ * is forgotten by the time its turn comes is covered: several forgets in a row make one scrub.) */
 export function scrub(s: OpenState, live: () => OpenState): Promise<void> {
-  if ((s.scrubbed ?? 0) >= s.forgotten.length || (!s.arc && !s.visits.some((x) => x.summary))) return Promise.resolve();
-  return (scrubbing ??= (async () => {
+  return inTurn(async () => {
+    if (live() !== s || (s.scrubbed ?? 0) >= s.forgotten.length) return;
+    if (!s.arc && !s.visits.some((x) => x.summary)) return void (s.scrubbed = s.forgotten.length);
     const upto = s.forgotten.length;
     const kept = s.visits.filter((x) => x.summary);
     try {
@@ -97,7 +110,7 @@ ${kept.map((x) => `${x.id}: ${x.summary}`).join("\n")}`);
     } catch (e) {
       console.warn("[open] could not rewrite the notes:", e);
     }
-  })().finally(() => (scrubbing = undefined)));
+  });
 }
 
 /** Every finished visit without a summary yet; then anything still to forget. */

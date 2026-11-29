@@ -135,6 +135,7 @@ function helloOpen(ws: WS) {
       memories: open.memories.filter((m) => !m.resolvedBy),
       visits: open.visits.filter((x) => x.id !== v.id && x.lines > 0).map(({ id, start, summary }) => ({ id, start, summary })),
       path: sitting.silence ? sitting.order.length : 0, // the path, if walked, is a small ring of lights
+      help: !!v.help, // crisis lines the monk put up this visit
     },
     noticed: [],
     dissolved: [],
@@ -156,7 +157,6 @@ function startMonk(ws: WS) {
       : pathRoom(sitting, { write: c.write });
   c.monk = new Monk(room, (e: MonkEvent) => {
     send(ws, e);
-    if (e.type === "sit") c.sitUntil = Date.now() + e.minutes * 60_000 + 120_000; // (+ the instruction still playing)
     if (e.type === "forgot") scrub(open, () => open);
     const v = c.voice;
     if (!v) return;
@@ -190,6 +190,7 @@ function sitting_(ws: WS, text: string) {
 
 /** Leave the conversation as it is (to start it again, elsewhere or changed). */
 function stopMonk(ws: WS) {
+  ws.data.sitUntil = undefined;
   ws.data.monk?.close();
   ws.data.monk = undefined;
   ws.data.voice?.cancel();
@@ -282,6 +283,7 @@ const server = Bun.serve<Conn>({
         if (active) stopMonk(active);
         sitting = next.sitting;
         open = next.open;
+        scrub(open, () => open); // (what was forgotten there stays forgotten here)
         if (active) {
           active.data.visit = undefined;
           hello(active);
@@ -437,6 +439,9 @@ const server = Bun.serve<Conn>({
           send(ws, { type: "visit", id: m.id, transcript: v?.transcript ?? [] });
           return;
         }
+        case "sitting": // the page has really begun the silent sit
+          c.sitUntil = Date.now() + Math.min(20, Math.max(1, Number(m.minutes) || 1)) * 60_000 + 15_000;
+          return;
         case "sat": {
           // The silent sit is over: tell the monk how it went.
           if (!c.sitUntil) return;

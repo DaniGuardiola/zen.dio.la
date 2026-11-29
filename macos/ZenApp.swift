@@ -77,9 +77,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Open at login by default, once. Not from the disk image: that login item would
         // point at a volume that goes away when it's ejected.
-        if !UserDefaults.standard.bool(forKey: "loginDefault") && !Self.fromImage() {
-            UserDefaults.standard.set(true, forKey: "loginDefault")
+        let d = UserDefaults.standard
+        if !d.bool(forKey: "loginDefault") && !Self.fromImage() {
+            d.set(true, forKey: "loginDefault")
+            d.set(true, forKey: "loginAt:" + Bundle.main.bundlePath)
             try? SMAppService.mainApp.register()
+        } else if d.bool(forKey: "loginDefault") && !Self.fromImage() && !d.bool(forKey: "loginAt:" + Bundle.main.bundlePath) {
+            // A zen that opened at login before, now in a new place (zen.app became zen.dio.la.app):
+            // carry the login item over, once. Turning it off later is respected.
+            d.set(true, forKey: "loginAt:" + Bundle.main.bundlePath)
+            if !d.bool(forKey: "loginOff") && SMAppService.mainApp.status != .enabled { try? SMAppService.mainApp.register() }
         }
         refreshLogin()
 
@@ -367,8 +374,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func toggleLogin() {
         do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
+            let on = SMAppService.mainApp.status == .enabled
+            if on { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
+            UserDefaults.standard.set(on, forKey: "loginOff") // (their choice, kept if zen moves)
         } catch {
             NSAlert(error: error).runModal()
         }

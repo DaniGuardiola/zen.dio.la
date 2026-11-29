@@ -557,7 +557,7 @@ type OpenStar = { id: string; title: string; theirs: string; remembrance: string
 type Thread = { id: string; note: string; theme: string; pos: [number, number] };
 type Memory = { id: string; note: string; kind: string; theme?: string };
 type VisitLine = { id: string; start: string; summary?: string };
-type OpenHello = { stars: OpenStar[]; threads: Thread[]; memories: Memory[]; visits: VisitLine[]; path: number };
+type OpenHello = { stars: OpenStar[]; threads: Thread[]; memories: Memory[]; visits: VisitLine[]; path: number; help?: boolean };
 
 type Msg =
   | {
@@ -637,8 +637,10 @@ function onMessage(m: Msg) {
         for (const s of ringStars(m.open.path)) sky.add(s, true);
         for (const s of m.open.stars) sky.add(insightStar(s), true);
         for (const t of m.open.threads) sky.add(threadStar(t), true);
+        $("help").hidden = !m.open.help;
         document.body.classList.remove("silence");
       } else {
+        $("help").hidden = true;
         sky.setStars(m.sky);
         if (location.hash === "#sky") return demo(m.sky);
         m.noticed.forEach((id) => sky.glimmer(id, true));
@@ -856,6 +858,7 @@ function sitTogether(minutes: number) {
     if (sit) return;
     const start = performance.now();
     sit = { start, minutes, endsAt: start + minutes * 60_000, timer: 0 };
+    send({ type: "sitting", minutes }); // (only now: a sit called off before it began never was)
     document.body.classList.add("sitting");
     bell(0.8);
     showSeen("sitting", "", 4000);
@@ -928,8 +931,13 @@ function twoStep(btn: HTMLElement, ask: string, act: () => void) {
   };
 }
 
+/** Bumped whenever the microphone is turned off: a start still waiting (on a permission
+ * prompt, say) then knows it's no longer wanted. */
+let micGen = 0;
+
 /** The microphone off, here only (the companion's side went with the socket). */
 function micOff() {
+  micGen++;
   voiceOn = false;
   document.body.classList.toggle("voice", false);
   stopMic?.();
@@ -945,21 +953,26 @@ async function setVoice(on: boolean) {
     send({ type: "voice", on: false });
     return;
   }
-  if (stopMic) return; // already listening
+  if (voiceOn && stopMic) return; // already listening
+  const gen = ++micGen;
   voiceOn = true;
   document.body.classList.toggle("voice", true);
   await audio().resume();
   micBtn.dataset.state = "loading";
   // The socket may still be opening right after "sit".
   while (ws?.readyState === WebSocket.CONNECTING) await new Promise((r) => setTimeout(r, 50));
+  if (gen !== micGen) return;
   send({ type: "voice", on: true });
   try {
     const dot = micBtn.querySelector("span") as HTMLElement;
-    stopMic = await startMic((pcm, level) => {
+    const stop = await startMic((pcm, level) => {
       if (ws?.readyState === WebSocket.OPEN) ws.send(pcm);
       dot.style.transform = `scale(${1 + Math.min(1.5, level * 6)})`;
     });
+    if (gen !== micGen) return stop(); // turned off while the microphone was being asked for
+    stopMic = stop;
   } catch (err) {
+    if (gen !== micGen) return;
     voiceOn = false;
     document.body.classList.toggle("voice", false);
     micBtn.dataset.state = "error";

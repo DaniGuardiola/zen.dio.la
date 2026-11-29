@@ -206,7 +206,7 @@ export class Monk {
   private interrupting?: () => void;
 
   private finish() {
-    if (!this.generating) return;
+    if (!this.generating || this.closed) return;
     this.generating = false;
     const t = this.reply.trim();
     if (t) {
@@ -232,6 +232,7 @@ export class Monk {
    */
   async say(words: string, opts: { heard?: string; hidden?: boolean; first?: boolean } = {}) {
     if (!opts.first) await this.opened;
+    if (this.closed) return; // (this conversation was put away meanwhile: nothing goes into it now)
     let note = "";
     if (this.generating) {
       this.generating = false;
@@ -239,6 +240,7 @@ export class Monk {
       await this.q?.interrupt().catch(() => {});
       await Promise.race([closed, new Promise((r) => setTimeout(r, 4000))]);
       this.interrupting = undefined;
+      if (this.closed) return;
       const heard = (opts.heard ?? this.reply).trim();
       if (heard) this.conv.transcript.push({ who: "monk", text: heard + " —" });
       note = heard ? `[interrupted: they heard only "${heard}"]\n` : "[interrupted before they heard anything]\n";
@@ -273,6 +275,7 @@ export class Monk {
   /** A quiet note for the monk, given with the visitor's next words (nothing is interrupted).
    * Kept with the conversation, so it still arrives after a reload. */
   note(text: string) {
+    if (this.closed) return;
     (this.conv.notes ??= []).push(text);
     this.room.save();
   }
