@@ -516,7 +516,12 @@ const quiet = () => !generating && shown >= reply.length && !player.playing;
 let lastAudio = 0; // when the monk's voice last played or arrived
 let youAt = 0; // when the visitor's words last appeared
 
+let wasQuiet = true;
 setInterval(() => {
+  // The reply is all said: now it can be written in the panel.
+  const q = quiet();
+  if (q && !wasQuiet) renderLog();
+  wasQuiet = q;
   // Their words stay until the monk has finished answering them, then fade.
   if (youEl.style.opacity === "1" && quiet() && !stale && performance.now() - youAt > 2500) youEl.style.opacity = "0";
   if (shown >= reply.length || !present) return;
@@ -1084,7 +1089,10 @@ function renderLog() {
   }
 
   const said = el("div", "said");
+  // The reply still being said or shown isn't written down yet: no spoiling it here.
+  const unfinished = !quiet() && transcript.at(-1)?.who === "monk";
   transcript.forEach((l, i) => {
+    if (unfinished && i === transcript.length - 1) return;
     const line = el("p", l.who, l.text);
     // Any earlier reply of the monk's is a place to return to; the sitting forks from there.
     if (l.cp && i < transcript.length - 1) {
@@ -1313,11 +1321,19 @@ function showCard(x: number, y: number, pin = false) {
   card.hidden = false;
   const w = card.offsetWidth;
   const h = card.offsetHeight;
-  card.style.left = `${Math.min(innerWidth - w - 12, Math.max(12, at[0] - w / 2))}px`;
-  // Below the star, unless that would cover the monk's words: then above it.
-  const text = monkEl.getBoundingClientRect().top;
+  // Below the star, unless that would cover the monk's words: then above it, or beside it.
+  const text = monkEl.textContent ? monkEl.getBoundingClientRect().top : innerHeight;
   const below = at[1] + 22;
-  card.style.top = `${below + h > text && at[1] - 22 - h > 8 ? at[1] - 22 - h : below}px`;
+  const fitsBelow = below + h <= text;
+  const fitsAbove = at[1] - 22 - h > 8;
+  let left = at[0] - w / 2;
+  let top = fitsBelow || !fitsAbove ? below : at[1] - 22 - h;
+  if (!fitsBelow && !fitsAbove) {
+    left = at[0] + w + 40 < innerWidth ? at[0] + 24 : at[0] - w - 24;
+    top = Math.max(12, at[1] - 24);
+  }
+  card.style.left = `${Math.min(innerWidth - w - 12, Math.max(12, left))}px`;
+  card.style.top = `${top}px`;
 }
 
 $("sky").addEventListener("pointermove", (e) => showCard(e.clientX, e.clientY));
