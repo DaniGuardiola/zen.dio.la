@@ -364,6 +364,11 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
               if (note.length > 160) return text(`Too long. One short line, at most 160 characters. ${DONE}`);
               if (kind === "working-on" && !theme) return text("Give working-on memories a theme.");
               const old = replaces ? s.memories.find((m) => m.id === replaces) : undefined;
+              // The same thing again: update it rather than keep two.
+              const words = (t: string) => new Set(t.toLowerCase().match(/[a-z']{3,}/g) ?? []);
+              const mine = words(note);
+              const twin = !old && s.memories.find((m) => [...words(m.note)].filter((w) => mine.has(w)).length >= 0.7 * Math.max(1, mine.size));
+              if (twin) return text(`You already remember that as ${twin.id}: "${twin.note}". If it has changed, call again with replaces: "${twin.id}"; otherwise leave it. ${DONE}`);
               if (!old && s.memories.length >= 40) return text(`Memory is full. Replace one (replaces: id), or let it be. ${DONE}`);
               const m: Memory = { id: old?.id ?? `m${s.next++}`, kind, note, theme, at: new Date().toISOString(), visit: v.id };
               if (kind === "working-on") m.pos = old?.pos ?? place(s, theme!, m.id);

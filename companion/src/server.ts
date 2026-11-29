@@ -227,6 +227,8 @@ const server = Bun.serve<Conn>({
     // What the room still needs (Claude Code, the voice); getting it ready is started here.
     if (url.pathname === "/ready") {
       if (!ours(req, origin)) return new Response("forbidden", { status: 403 });
+      // Someone's about to sit: write up earlier visits now, so the monk remembers them from the first word.
+      if (!active) summarizeAll(open, () => open, currentVisit(open).id);
       return Response.json(readiness(url.searchParams.get("voice") === "1", url.searchParams.get("retry") === "1"), { headers: cors(origin) });
     }
 
