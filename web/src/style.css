@@ -1119,3 +1119,39 @@ body.sitting #sky {
 #gate .lead[hidden] {
   display: none;
 }
+
+/* Help lines, when the monk puts them up: plain, steady, there until closed. */
+#help {
+  position: fixed;
+  left: 50%;
+  top: 3vh;
+  transform: translateX(-50%);
+  z-index: 4;
+  width: min(30rem, calc(100% - 32px));
+  padding: 0.9rem 1.2rem;
+  border: 1px solid var(--dim);
+  border-radius: 8px;
+  background: rgba(10, 10, 12, 0.96);
+  font-size: 1rem;
+  line-height: 1.45;
+  text-align: center;
+}
+
+#help p {
+  margin: 0 0 0.5rem;
+}
+
+#help b {
+  font-weight: 400;
+  color: var(--dim);
+  font-style: italic;
+}
+
+#help a {
+  color: var(--ink);
+}
+
+#help button {
+  font-size: 0.85rem;
+  font-style: italic;
+}

@@ -214,8 +214,12 @@ const ago = (ms: number) => {
 
 function when(t: number) {
   const d = new Date(t);
-  const part = ["night", "night", "night", "night", "night", "morning", "morning", "morning", "morning", "morning", "morning", "morning", "afternoon", "afternoon", "afternoon", "afternoon", "afternoon", "evening", "evening", "evening", "evening", "evening", "night", "night"][d.getHours()];
-  return `${d.toLocaleDateString("en-US", { weekday: "long" })} ${part}`;
+  const h = d.getHours();
+  const day = (x: Date) => x.toLocaleDateString("en-US", { weekday: "long" });
+  const clock = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  // Small hours belong to the night before: 2 am on a Sunday is late Saturday night.
+  if (h < 5) return `Late ${day(new Date(t - 5 * 3600_000))} night, past midnight (${clock})`;
+  return `${day(d)} ${h < 12 ? "morning" : h < 17 ? "afternoon" : h < 22 ? "evening" : "night"} (${clock})`;
 }
 
 /** What the monk remembers, for the first note of a visit. */
@@ -283,11 +287,12 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
   };
   const visitorTurns = () => v.transcript.filter((l) => l.who === "you").length;
   let lastInsightTurn = -99;
+  let parted = false;
   return {
     kind: "open",
     prompt: OPEN_PROMPT,
     conv: v,
-    preSpeech: new Set(["search_library", "recall_past", "ring_bell"]),
+    preSpeech: new Set(["search_library", "recall_past", "ring_bell", "show_help_lines"]),
     save: touch,
     snapshot: () => ({ memories: s.memories.map((m) => m.id), stars: s.stars.map((x) => x.id) }),
     opening: async () => {
@@ -337,10 +342,19 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
             },
           ),
           tool(
+            "show_help_lines",
+            "Puts crisis help lines on their screen (988 in the US, Samaritans in the UK and Ireland, findahelpline.com for everywhere else), to stay there. Call it before you speak, whenever they speak of wanting to die, of harming themselves or someone else, or of being in danger. Then you needn't read numbers or web addresses aloud: say they're on the screen.",
+            {},
+            async () => {
+              emit({ type: "help" });
+              return text("The lines are on their screen now.");
+            },
+          ),
+          tool(
             "remember_about_visitor",
             "Keep something about the visitor between visits: only what they'd be glad you remembered. One short line addressed to them ('you sit ten minutes most mornings'). They see it appear. Call after you have spoken.",
             {
-              note: z.string().describe("At most 160 characters, plain words, second person."),
+              note: z.string().describe("One plain line, about 20 words, under 160 characters, second person."),
               kind: z.enum(MEMORY_KINDS),
               theme: theme.optional().describe("Needed for working-on: what it's about."),
               replaces: z.string().optional().describe("The id of a memory this one updates."),
@@ -373,7 +387,7 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
           ),
           tool(
             "mark_insight",
-            "A new light in their sky: ONLY when they themselves have seen through something they held and said it in their own words (their_words must quote them, from their last few messages). Not for agreeing with you, repeating a teaching, or a pleasant thought. Rare: a few a week, not a few a visit. When in doubt, don't. Call after you have spoken; never mention lights or the sky.",
+            "A new light in their sky: ONLY when they themselves have seen through something they held and said it in their own words (their_words must quote them, from their last few messages). Not for agreeing with you, repeating a teaching, or a pleasant thought; not for a practical or efficiency realisation, an answer to your own leading question, or something the same message takes back. It loosens a view they hold about themselves or the world. Rare: a few a week, not a few a visit. When in doubt, don't. Call after you have spoken; never mention lights or the sky.",
             {
               title: z.string().describe("2-4 lowercase words, shown under the light, e.g. 'the angry one', 'nothing to defend'."),
               their_words: z.string().describe("Their own words stating what they saw, quoted from their recent messages."),
@@ -423,10 +437,21 @@ export function openRoom(s: OpenState, v: Visit, opts: { write?: boolean; fromPa
               return text("The sit begins when your words end. Say nothing more.");
             },
           ),
-          tool("part_ways", "When they say goodbye. Say a short farewell first, then call this.", {}, async () => {
-            emit({ type: "bow" });
-            return text(DONE);
-          }),
+          tool(
+            "part_ways",
+            "Ends the whole visit, not your turn: only after they have said goodbye or that they're leaving, and you have said a short farewell. Never after asking them something. Once per visit.",
+            {},
+            async () => {
+              if (parted) return text(DONE);
+              // Loose on purpose: a real goodbye is never refused; a turn that merely ended is.
+              const said = v.transcript.findLast((l) => l.who === "you")?.text ?? "";
+              if (!/\b(bye|goodbye|good ?night|see you|later|leav|going|head(ing)? (off|out|home|to bed)|bed|sleep|stop here|that's all|enough for|thank)/i.test(said))
+                return text("They haven't said goodbye; the visit goes on. Don't call part_ways until they do.");
+              parted = true;
+              emit({ type: "bow" });
+              return text(DONE);
+            },
+          ),
         ],
       }),
   };

@@ -2111,7 +2111,7 @@ const CORE: [id: string, short: string][] = [
   ["heart-sutra-form-emptiness", "form is emptiness, emptiness is form: nothing stands on its own, not even Buddhist categories"],
   ["diamond-abide-nowhere", "give rise to a mind that rests on nothing: responsive, not stuck"],
   ["platform-verse-contest", "the mirror has no stand to polish; where could dust land? (legend)"],
-  ["zhaozhou-mu", "does a dog have Buddha-nature? 'Mu': a word that won't let you pick yes or no"],
+  ["zhaozhou-mu", "does a dog have Buddha-nature? 'Mu', literally 'no', said where doctrine says yes, so neither answer can be held"],
   ["koan-practice", "a koan is a case to hold until reasoning runs out, not a riddle to solve"],
   ["zhaozhou-wash-your-bowl", "'Have you eaten?' 'Yes.' 'Then wash your bowl.'"],
   ["nan-in-cup-of-tea", "a full cup can't take more tea (a modern Zen story)"],

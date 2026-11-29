@@ -586,7 +586,7 @@ type Msg =
   | { type: "visit"; id: string; transcript: Line[] }
   | { type: "visit-gone"; id: string }
   | { type: "sit"; minutes: number; focus: string }
-  | { type: "bell" | "bow" | "sit-end" }
+  | { type: "bell" | "bow" | "sit-end" | "help" }
   | { type: "duck" | "unduck" | "barge" | "replaced" | "spoken" | "turn-end" }
   | { type: "error"; message: string };
 
@@ -778,6 +778,9 @@ function onMessage(m: Msg) {
       openRoomData.visits = openRoomData.visits.filter((x) => x.id !== m.id);
       renderLog();
       break;
+    case "help":
+      $("help").hidden = false;
+      break;
     case "bell":
       // The monk rings it before he speaks: the bowl first, his words after it fades.
       bell(1.4);
@@ -836,6 +839,7 @@ function hideStay() {
   stayEl.hidden = true;
 }
 stayEl.addEventListener("click", () => switchRoom("open", { fromPath: true }));
+$("help-close").addEventListener("click", () => ($("help").hidden = true));
 
 // --- sitting together, in silence (the open room) ---------------------------------
 

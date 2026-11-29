@@ -18,7 +18,7 @@ const running = new Map<string, Promise<void>>();
 
 const PROMPT = `You keep the notes of an old Zen monk about one visitor, after a visit. Write in plain words, third person ("they"), no diagnosis words, no praise, nothing the visitor asked to forget (listed below). Answer only with JSON:
 {"summary": "<at most 80 words: what they brought, what was looked at, what landed or stayed open>",
- "used": ["<each image, story, koan or question the monk used, a few words each, at most 8>"],
+ "used": ["<each image, story, koan or kind of question the monk used, a few words each, and any help they turned down, at most 8>"],
  "arc": "<at most 150 words: the long arc of all their visits so far, updating the old arc with this visit>"}`;
 
 const SCRUB = `You keep the notes of an old Zen monk about one visitor. The visitor asked the monk to forget some things (listed below). Rewrite the notes so that nothing of those things is left, not even a hint; keep everything else as it is, same style and length. Answer only with JSON: {"arc": "<the arc>", "summaries": {"<id>": "<summary>", ...}} with every summary given, changed or not.`;

@@ -16,6 +16,7 @@ export type MonkEvent =
   | { type: "bell" }
   | { type: "sit"; minutes: number; focus: string }
   | { type: "bow" }
+  | { type: "help" }
   | { type: "error"; message: string };
 
 /** A conversation the monk can resume, rewind and keep checkpoints in. */
