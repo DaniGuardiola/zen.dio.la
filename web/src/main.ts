@@ -118,12 +118,10 @@ const LANDING = `
   <details class="setup">
     <summary>set up zen</summary>
     <div class="get">
-      <span class="dl">
-        <a class="primary" id="download" href="${DMG}">download zen for Mac</a>
-        <small class="fine">Apple silicon</small>
-      </span>
+      <a class="primary" id="download" href="${DMG}">download zen for Mac</a>
       <button type="button" class="link" id="brew-show" aria-expanded="false">or use Homebrew</button>
     </div>
+    <p class="fine">for Apple silicon Macs · uses your Claude account</p>
     <code id="brew" hidden>brew install --cask daniguardiola/tap/zen-dio-la</code>
     <a class="quiet" id="have-it" href="zen://open">already installed? open it</a>
   </details>`;
