@@ -328,11 +328,11 @@ function preflight(h: Health) {
       const ask = speak && (!document.hidden || !ready);
       const res = await fetch(`${COMPANION}/ready?voice=${ask ? 1 : 0}${retry ? "&retry=1" : ""}`, { targetAddressSpace: "loopback" } as RequestInit);
       if (res.ok) r = await res.json();
+      else if (res.status !== 404) throw new Error(`ready: ${res.status}`); // (404: an older companion, nothing to wait for)
       if (r.voice) lastVoice = r.voice;
       else if (speak && !ask) r.voice = lastVoice;
-      else if (res.status !== 404) throw new Error(`ready: ${res.status}`); // (404: an older companion, nothing to wait for)
     } catch {
-      return enter(); // the companion went away
+      return void setTimeout(enter, 1000); // the companion went away (or answered oddly: don't spin)
     }
     retry = false;
     if (run !== preparing) return;
@@ -613,7 +613,7 @@ const threadStar = (t: Thread): Star => ({ id: `m:${t.id}`, name: "", after: [],
 function ringStars(n: number): Star[] {
   return Array.from({ length: n }, (_, i) => {
     const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
-    return { id: `ring:${i}`, name: "", after: i ? [`ring:${i - 1}`] : [], pos: [Math.cos(a) * 0.07, 0.07 + Math.sin(a) * 0.06] as [number, number], optional: false, view: "", plain: "", matters: "", kind: "ring" as const };
+    return { id: `ring:${i}`, name: "", after: [`ring:${(i + n - 1) % n}`], pos: [Math.cos(a) * 0.07, 0.07 + Math.sin(a) * 0.06] as [number, number], optional: false, view: "", plain: "", matters: "", kind: "ring" as const };
   });
 }
 
