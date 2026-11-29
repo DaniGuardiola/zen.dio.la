@@ -111,29 +111,16 @@ function gate(html: string, lead = true) {
   $("gate-body").innerHTML = html;
 }
 
-const HOMEBREW = `<details class="brew"><summary>or with Homebrew</summary><code>brew install --cask daniguardiola/tap/zen-dio-la</code></details>`;
+const HOMEBREW = `<details class="brew"><summary>or use Homebrew</summary><code>brew install --cask daniguardiola/tap/zen-dio-la</code></details>`;
 
 const LANDING = `
   <p>An old Zen monk is here. Ready to talk?</p>
   <details class="setup">
     <summary>set up zen</summary>
-    <ol class="steps">
-      <li>
-        <span>Download zen.</span>
-        <a class="primary" id="download" href="${DMG}">download for Mac</a>
-        ${HOMEBREW}
-      </li>
-      <li>
-        <span>Drag it into Applications and open it.</span>
-        <em>it lives in your menu bar</em>
-      </li>
-      <li id="step-back">
-        <span>Come back to this page.</span>
-        <em>if your browser asks to reach devices on your network, allow it: that's how it finds zen</em>
-      </li>
-    </ol>
-    <p class="fine">for Apple Silicon Macs · it uses your Claude account</p>
-    <a class="quiet" id="have-it" href="zen://open">already have zen? open it</a>
+    <a class="primary" id="download" href="${DMG}">download zen for Mac</a>
+    <p class="fine">Apple silicon</p>
+    ${HOMEBREW}
+    <a class="quiet" id="have-it" href="zen://open">already installed? open it</a>
   </details>`;
 
 const NOT_MAC = `
@@ -158,15 +145,22 @@ function watch() {
   }, 2000) as unknown as number;
 }
 
-/** The download has started: the same screen marks it, and waits for zen. */
+/** Asking for zen: the browser may ask to reach it; say why, once. */
+function reaching() {
+  if (document.getElementById("reaching")) return;
+  document.querySelector("#gate details.setup")?.insertAdjacentHTML(
+    "beforeend",
+    `<p class="fine waiting" id="reaching">if your browser asks to reach devices on your network, allow it: that's how this page finds zen</p>`,
+  );
+}
+
+/** The download has started: the button says so, and the page waits for zen. */
 function downloaded() {
   const link = document.getElementById("download");
   if (!link || link.dataset.done) return; // clicked again: it just downloads again
   link.dataset.done = "1";
   link.textContent = "downloaded";
-  document.getElementById("have-it")?.remove();
-  document.querySelector("#gate details.brew")?.remove();
-  document.getElementById("step-back")?.insertAdjacentHTML("beforeend", `<em class="waiting">the room opens by itself once zen is running</em>`);
+  reaching();
   watch();
 }
 
@@ -176,7 +170,10 @@ function install(state: "new" | "closed" = known() ? "closed" : "new") {
   gate(state === "closed" ? NOT_OPEN : LANDING);
   document.getElementById("download")?.addEventListener("click", () => setTimeout(downloaded, 300));
   // "already have it": the click opens zen, and lets the page ask to reach it.
-  document.getElementById("have-it")?.addEventListener("click", () => setTimeout(() => enter(), 400));
+  document.getElementById("have-it")?.addEventListener("click", () => {
+    reaching();
+    setTimeout(() => enter(), 400);
+  });
   if (state !== "new") watch();
 }
 

@@ -437,7 +437,7 @@ button {
   color: var(--ink);
 }
 
-/* The first screen: one way in, and the steps only once asked for. */
+/* The first screen: one way in; how to get zen only once asked for. */
 #gate details.setup {
   display: flex;
   flex-direction: column;
@@ -468,70 +468,21 @@ button {
   animation: appear 0.8s ease;
 }
 
-#gate ol.steps {
-  list-style: none;
-  counter-reset: step;
-  margin: 0.4rem auto 1.4rem;
-  padding: 0;
-  width: min(23rem, 100%);
-  text-align: left;
-}
-
-#gate ol.steps li {
-  counter-increment: step;
-  position: relative;
-  max-width: none;
-  margin: 0 0 1.3rem;
-  padding-left: 2.2rem;
-  color: var(--ink);
-}
-
-#gate ol.steps li::before {
-  content: counter(step);
-  position: absolute;
-  left: 0;
-  top: 0.05rem;
-  width: 1.4rem;
-  height: 1.4rem;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-size: 0.85rem;
-  color: var(--soft);
-}
-
-#gate ol.steps li > span {
-  display: block;
-}
-
-#gate ol.steps em {
-  display: block;
-  margin-top: 0.2rem;
-  font-size: 0.95rem;
-  color: var(--soft);
-}
-
-#gate ol.steps em.waiting {
-  color: var(--dim);
-}
-
-#gate ol.steps a.primary {
-  margin: 0.7rem 0 0.2rem;
-}
-
-#gate ol.steps details.brew {
+#gate details.setup > a.primary {
   margin-top: 0.4rem;
-  font-size: 0.95rem;
-  color: var(--soft);
-}
-
-#gate ol.steps details.brew code {
-  margin-left: 0;
 }
 
 #gate details.setup > .fine {
-  margin-bottom: 0.6rem;
+  margin: 0.4rem 0 1rem;
+}
+
+#gate details.setup > details.brew {
+  margin-bottom: 1rem;
+}
+
+#gate details.setup > #reaching {
+  margin-top: 1.2rem;
+  max-width: 22rem;
 }
 
 #gate a.primary {
