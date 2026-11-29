@@ -23,6 +23,7 @@ import os
 import unicodedata
 import re
 import sys
+import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +41,9 @@ VOICE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice")
 BUNDLED = {v["id"]: (os.path.join(VOICE_DIR, v["id"] + ".wav"), v["text"]) for v in json.load(open(os.path.join(VOICE_DIR, "voices.json")))}
 DEFAULT_VOICE = "elder"
 SEED = 7
+# Bytes of freed GPU buffers MLX may keep for reuse. Measured on an M3 Max: 256 MB speaks
+# as fast as no limit (which peaks at ~12 GB); no cache at all is ~30% slower.
+CACHE_LIMIT = 256 << 20
 
 
 def ref_for(voice_id: str | None) -> tuple[str, str]:
@@ -72,12 +76,33 @@ def log(*a):
     print("[speech]", *a, file=sys.stderr, flush=True)
 
 
+def outlive_no_one():
+    """Go when the companion goes, even if it couldn't say so (killed, crashed): an orphan
+    would keep gigabytes of models and the port, and no later companion could start one."""
+    parent = os.getppid()
+    while True:
+        time.sleep(2)
+        if os.getppid() != parent:
+            try:
+                log("the companion went away; stopping")
+            except OSError:  # our stderr went with it
+                pass
+            os._exit(0)
+
+
+threading.Thread(target=outlive_no_one, daemon=True).start()
+
 log("loading models…")
+import mlx.core as mx  # noqa: E402
 from mlx_audio.tts.utils import load_model  # noqa: E402
 from mlx_audio.stt import load as load_aligner  # noqa: E402
 import transcribe_cpp as tc  # noqa: E402
 from huggingface_hub import hf_hub_download  # noqa: E402
 from models import ALIGN_MODEL, ASR_FILE, TTS_MODEL, VAD_FILE  # noqa: E402
+
+# MLX keeps freed buffers for reuse, by default up to its memory limit: tens of GB over a
+# long reply. A small one is enough (see CACHE_LIMIT).
+mx.set_cache_limit(CACHE_LIMIT)
 
 # Native logs: only warnings and errors.
 tc.set_log_callback(lambda level, msg: level in (2, 3) and log(msg.rstrip()))
@@ -102,10 +127,14 @@ def _load_voice():
     tts._encode_reference = encode
     aligner = load_aligner(ALIGN_MODEL)
     voice("Hello.")  # the first line is slow; pay for it now
+    mx.clear_cache()  # ...but don't keep what it needed (about 2 GB)
 
 
 def generate(text: str, **kw) -> np.ndarray:
-    parts = [np.array(r.audio, dtype=np.float32) for r in tts.generate(text=text, split_pattern=None, seed=SEED, **kw)]
+    # Decoded in 2 s pieces: the same samples as all at once (checked with this seed), and
+    # about 1 GB less at the peak of a long sentence.
+    stream = {"stream": True, "streaming_interval": 2.0}
+    parts = [np.array(r.audio, dtype=np.float32) for r in tts.generate(text=text, split_pattern=None, seed=SEED, **stream, **kw)]
     return np.concatenate(parts) if parts else np.zeros(0, np.float32)
 
 
@@ -160,15 +189,21 @@ def timings(text: str, pcm: np.ndarray) -> list[dict]:
     return words
 
 
-mouth.submit(_load_voice).result()
+try:
+    # The ear: NVIDIA Parakeet Unified streams accurate, punctuated text as the visitor
+    # speaks; Silero VAD says when they start and stop.
+    ASR_MODEL = os.environ.get("ZEN_STT_MODEL") or hf_hub_download(*ASR_FILE)
+    VAD_MODEL = hf_hub_download(*VAD_FILE)
+    mouth.submit(_load_voice).result()
+except FileNotFoundError as e:
+    # The companion starts us offline (HF_HUB_OFFLINE) once fetch.py has checked the
+    # models; if some went missing since, say so plainly instead of with a traceback.
+    # (The companion shows the last error line it saw, so the plain one goes last.)
+    log(f"{type(e).__name__}: {e}")
+    log("error: the voice models are not all on this Mac; getting the voice ready again downloads them")
+    sys.exit(2)
 
-# The ear: NVIDIA Parakeet Unified streams accurate, punctuated text as the visitor
-# speaks; Silero VAD says when they start and stop. All of it on one thread, in order.
-ASR_MODEL = os.environ.get(
-    "ZEN_STT_MODEL",
-    hf_hub_download(*ASR_FILE),
-)
-VAD_MODEL = hf_hub_download(*VAD_FILE)
+# The ear runs on one thread, in order.
 # 5.6 s left context, 0.16 s chunks, 0.32 s lookahead: words land ~0.5 s after they're said.
 STREAM = tc.ParakeetBufferedStreamOptions(left_ms=5600, chunk_ms=160, right_ms=320)
 ear = ThreadPoolExecutor(max_workers=1)
@@ -273,6 +308,9 @@ class Session:
         except Exception:  # noqa: BLE001
             log("tts failed:\n" + traceback.format_exc())
             self.send({"type": "spoken", "id": chunk_id})
+        finally:
+            # The aligner clears the cache on its own, but a cancel or a failure skips it.
+            mx.clear_cache()
 
     def _synth(self, gen, chunk_id, text, pause, voice_id):
         """On the mouth thread: sentence by sentence, so the pauses between them are ours."""

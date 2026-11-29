@@ -27,7 +27,33 @@ type SpeechMsg =
   | { type: "spoken"; id: string };
 
 let child: ChildProcess | undefined;
+let up = false; // the child is listening
+let dying: Promise<unknown> | undefined; // the last sidecar we stopped: resolves once it has let go of the port
 let lastErr = ""; // the sidecar's last error line, to say why it stopped
+let offline = false; // the models are known to be here: start without asking the Hub
+let open = 0; // Voices in use; the sidecar only sleeps when there are none
+let gone: () => void = () => {};
+
+/** speech/fetch.py has just checked the models: later starts can skip the Hub. */
+export function modelsHere(yes = true) {
+  offline = yes;
+}
+
+/** Whether the sidecar is running, starting, or not there. */
+export function sidecarState(): "asleep" | "waking" | "awake" {
+  return !child ? "asleep" : up ? "awake" : "waking";
+}
+
+/** How many Voices are open (connected or connecting). */
+export const openVoices = () => open;
+
+/** Called when the sidecar exits without being asked to (e.g. it crashed). */
+export function onSidecarGone(fn: () => void) {
+  gone = fn;
+}
+
+// However the companion goes, the sidecar (gigabytes of models) goes with it.
+process.on("exit", () => child?.kill());
 
 /**
  * Python for the sidecar. A checkout uses speech/.venv; an install builds its own
@@ -66,24 +92,51 @@ export const speechDir = SPEECH_DIR;
 
 /** Start the speech sidecar (models must already be downloaded, see prepare.ts) and wait until it listens. */
 export async function ensureSidecar(status: (s: string) => void = () => {}): Promise<boolean> {
-  if (await reachable()) return true;
+  await dying; // one put to sleep a moment ago may still answer on the port
+  if (await reachable()) {
+    up = !!child;
+    return true;
+  }
   if (!child) {
     const py = await python(status);
     status("waking");
+    log("waking");
     lastErr = "";
-    child = spawn(py, [join(SPEECH_DIR, "server.py")], {
+    const c = (child = spawn(py, [join(SPEECH_DIR, "server.py")], {
       stdio: ["ignore", "inherit", "pipe"],
-      env: { ...process.env, VIRTUAL_ENV: join(py, "..", ".."), ZEN_DATA_DIR: DATA_DIR, TOKENIZERS_PARALLELISM: "false", HF_HUB_DISABLE_PROGRESS_BARS: "1", HF_HUB_DISABLE_XET: "1" },
-    });
-    child.stderr?.on("data", (d: Buffer) => {
+      env: {
+        ...process.env,
+        VIRTUAL_ENV: join(py, "..", ".."),
+        ZEN_DATA_DIR: DATA_DIR,
+        TOKENIZERS_PARALLELISM: "false",
+        HF_HUB_DISABLE_PROGRESS_BARS: "1",
+        HF_HUB_DISABLE_XET: "1",
+        // Each start would otherwise ask the Hub about every model, slow or stuck on a bad network.
+        ...(offline ? { HF_HUB_OFFLINE: "1" } : {}),
+      },
+    }));
+    c.stderr?.on("data", (d: Buffer) => {
       process.stderr.write(d);
       for (const line of d.toString().split("\n")) if (/error|exception|failed/i.test(line)) lastErr = line.trim();
     });
-    child.on("exit", () => (child = undefined));
+    c.on("exit", () => {
+      if (child !== c) return; // stopped on purpose
+      child = undefined;
+      up = false;
+      gone();
+    });
   }
+  const c = child;
   for (let i = 0; i < 10 * 60 * 2; i++) {
-    if (await reachable()) return true;
-    if (!child) throw new Error(`the voice stopped while waking${lastErr ? `: ${lastErr}` : ""}`);
+    if (await reachable()) {
+      up = child === c;
+      return true;
+    }
+    if (child !== c) {
+      // A start offline that fails may mean the models went missing: check them next time.
+      if (offline && c.exitCode) offline = false;
+      throw new Error(c.killed ? "the voice was put to sleep while waking" : `the voice stopped while waking${lastErr ? `: ${lastErr}` : ""}`);
+    }
     await Bun.sleep(500);
   }
   throw new Error("the voice took too long to wake");
@@ -124,8 +177,14 @@ function pauseAfter(chunk: string, gap: string) {
   return 0.45;
 }
 
+/** Stop the sidecar (if we started it); a later ensureSidecar waits until it's gone. */
 export function stopSidecar() {
-  child?.kill();
+  const c = child;
+  if (!c) return;
+  child = undefined;
+  up = false;
+  dying = new Promise((r) => (c.exitCode !== null || c.signalCode !== null ? r(0) : c.once("exit", r)));
+  c.kill();
 }
 
 const words = (t: string) => t.toLowerCase().match(/[a-z']+/g) ?? [];
@@ -146,6 +205,7 @@ export class Voice {
   private lastSent = { text: "", at: 0 };
   private monkSpoke = false; // monk audio has gone out since the last send
   private prefix = "";
+  private counted = false; // in `open`, keeping the sidecar awake
 
   constructor(
     private toBrowser: (msg: object) => void,
@@ -154,14 +214,30 @@ export class Voice {
     private voice = DEFAULT_VOICE,
   ) {}
 
+  /** Wakes the sidecar if it's asleep; it stays awake until this Voice is closed. */
   async connect() {
-    await ensureSidecar();
-    await new Promise<void>((resolve, reject) => {
-      this.ws = new WebSocket(`ws://127.0.0.1:${SPEECH_PORT}`);
-      this.ws.onmessage = (e) => this.onSpeech(JSON.parse(String(e.data)) as SpeechMsg);
-      this.ws.onopen = () => resolve();
-      this.ws.onerror = () => reject(new Error("speech sidecar unreachable"));
-    });
+    if (!this.counted) {
+      this.counted = true;
+      open++;
+    }
+    try {
+      await ensureSidecar();
+      await new Promise<void>((resolve, reject) => {
+        this.ws = new WebSocket(`ws://127.0.0.1:${SPEECH_PORT}`);
+        this.ws.onmessage = (e) => this.onSpeech(JSON.parse(String(e.data)) as SpeechMsg);
+        this.ws.onopen = () => resolve();
+        this.ws.onerror = () => reject(new Error("speech sidecar unreachable"));
+      });
+    } catch (e) {
+      this.release(); // nobody closes a Voice that never connected
+      throw e;
+    }
+  }
+
+  private release() {
+    if (!this.counted) return;
+    this.counted = false;
+    open--;
   }
 
   mic(pcm: Buffer) {
@@ -325,5 +401,6 @@ export class Voice {
   close() {
     clearTimeout(this.graceTimer);
     this.ws?.close();
+    this.release();
   }
 }

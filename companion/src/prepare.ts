@@ -8,7 +8,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { join } from "node:path";
 import { claudeCli } from "./monk.ts";
 import { DATA_DIR } from "./state.ts";
-import { ensureSidecar, python, speechDir } from "./voice.ts";
+import { ensureSidecar, modelsHere, onSidecarGone, openVoices, python, sidecarState, speechDir, stopSidecar } from "./voice.ts";
 
 export type Step = {
   state: "checking" | "working" | "ready" | "needed" | "error";
@@ -109,31 +109,45 @@ async function fetchModels(py: string): Promise<{ ok?: boolean; error?: string; 
   return result;
 }
 
+let checked = false; // fetch.py found every model here (once is enough while we run)
+
 async function prepareVoice() {
   voice = { state: "working", message: "getting ready" };
   const py = await python((s) => (voice = { state: "working", message: s === "installing" ? "installing (a minute or two, first time only)" : s }));
   // Models: quick when they're already here; the first time, about 5 GB with progress.
   // A stalled or dropped download starts again and resumes where it was.
-  voice = { state: "working", message: "checking the voice models" };
-  let result: { ok?: boolean; error?: string; stalled?: boolean } = {};
-  for (let attempt = 0; attempt < 5; attempt++) {
-    result = await fetchModels(py);
-    if (result.ok) break;
-    log(`download attempt ${attempt + 1}: ${result.error}`);
-    await Bun.sleep(2000);
+  if (!checked) {
+    voice = { state: "working", message: "checking the voice models" };
+    let result: { ok?: boolean; error?: string; stalled?: boolean } = {};
+    for (let attempt = 0; attempt < 5; attempt++) {
+      result = await fetchModels(py);
+      if (result.ok) break;
+      log(`download attempt ${attempt + 1}: ${result.error}`);
+      await Bun.sleep(2000);
+    }
+    if (!result.ok) throw new Error(`couldn't download the voice (${result.error ?? "it stopped"}). Check your connection and try again; what already arrived is kept.`);
+    checked = true;
+    modelsHere();
   }
-  if (!result.ok) throw new Error(`couldn't download the voice (${result.error ?? "it stopped"}). Check your connection and try again; what already arrived is kept.`);
   voice = { state: "working", message: "waking the voice" };
-  await ensureSidecar();
+  try {
+    await ensureSidecar();
+  } catch (e) {
+    checked = false; // maybe a model went missing: look again (and download it) on retry
+    throw e;
+  }
   voice = { state: "ready" };
 }
 
+let sleeps = 0; // bumped when the voice is put to sleep, so a wake it cut short isn't an error
+
 function refreshVoice() {
   if (voice.state === "ready" || voiceRun) return;
+  const run = sleeps;
   voiceRun = prepareVoice()
     .catch((e) => {
-      voice = { state: "error", message: (e as Error).message };
-      log("voice:", voice.message);
+      voice = run === sleeps ? { state: "error", message: (e as Error).message } : { state: "checking" };
+      log("voice:", (e as Error).message);
     })
     .finally(() => (voiceRun = undefined));
 }
@@ -141,6 +155,7 @@ function refreshVoice() {
 /** Where things stand; starts (or retries) whatever isn't ready yet. */
 export function readiness(wantVoice: boolean, retry = false): { monk: Step; voice?: Step } {
   refreshMonk();
+  if (wantVoice) wantedAt = Date.now();
   if (wantVoice && (voice.state !== "error" || retry)) refreshVoice();
   return { monk, ...(wantVoice ? { voice } : {}) };
 }
@@ -148,4 +163,45 @@ export function readiness(wantVoice: boolean, retry = false): { monk: Step; voic
 /** The sidecar went away (e.g. it crashed): the next sitting gets it ready again. */
 export function voiceGone() {
   if (voice.state === "ready") voice = { state: "checking" };
+}
+onSidecarGone(voiceGone);
+
+// --- sleep ---------------------------------------------------------------------
+// The awake voice holds about 4 GB. With no voice open and no page getting ready to use
+// it, it goes to sleep; the next readiness(true) or Voice.connect() wakes it (a few seconds).
+
+/** A page asking /ready?voice=1 keeps the voice awake this long (it asks every few seconds). */
+const WANTED_MS = Number(process.env.ZEN_VOICE_WANTED_MS ?? 20_000);
+/** How long the voice must have been unused before it sleeps. */
+const IDLE_MS = Number(process.env.ZEN_VOICE_IDLE_MS ?? 3 * 60_000);
+const CHECK_MS = Math.min(5_000, IDLE_MS / 4);
+
+let wantedAt = 0; // the last readiness(true)
+let idleSince = 0; // when the voice was last seen in use (0: in use now)
+
+/** Put the voice to sleep now, unless a Voice is open. */
+export function sleepVoice() {
+  if (openVoices() > 0 || sidecarState() === "asleep") return;
+  sleeps++;
+  stopSidecar();
+  voiceGone();
+  idleSince = 0;
+  console.log("[voice] asleep");
+}
+
+setInterval(() => {
+  const unused = sidecarState() === "awake" && openVoices() === 0 && Date.now() - wantedAt >= WANTED_MS;
+  if (!unused) idleSince = 0;
+  else if (!idleSince) idleSince = Date.now();
+  else if (Date.now() - idleSince >= IDLE_MS) sleepVoice();
+}, CHECK_MS).unref();
+
+/** The voice, for the menu bar and /health. */
+export function voiceStatus(): { state: "asleep" | "preparing" | "downloading" | "waking" | "awake" | "error"; done?: number; total?: number; message?: string } {
+  const s = sidecarState();
+  if (s !== "asleep") return { state: s };
+  if (voice.state === "error") return { state: "error", message: voice.message };
+  if (voice.state === "working")
+    return voice.total ? { state: "downloading", done: voice.done, total: voice.total, message: voice.message } : { state: "preparing", message: voice.message };
+  return { state: "asleep" };
 }
