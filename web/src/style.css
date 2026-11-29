@@ -291,6 +291,36 @@ button {
   animation: breathe 3s ease-in-out infinite;
 }
 
+/* The preflight's status says what's happening: readable, steady. The bar breathes. */
+#gate #pf-status {
+  color: var(--dim);
+  opacity: 1;
+}
+
+#pf-bar {
+  animation: breathe 3s ease-in-out infinite;
+}
+
+#gate-body {
+  width: 100%;
+}
+
+#gate details {
+  color: var(--dim);
+  font-size: 0.9rem;
+}
+
+#gate details summary {
+  cursor: pointer;
+  list-style: none;
+  font-style: italic;
+  opacity: 0.8;
+}
+
+#gate details summary::-webkit-details-marker {
+  display: none;
+}
+
 #gate a.quiet {
   color: var(--dim);
   font-size: 0.9rem;
@@ -331,9 +361,19 @@ button {
   margin-top: 0.6rem;
 }
 
-body.silence #room {
+/* The end of the path: the words go out with the lights. The ··· stays, faintly. */
+body.silence #monk,
+body.silence #you,
+body.silence #say,
+body.silence #mic,
+body.silence #think {
   opacity: 0;
   transition: opacity 12s ease 4s;
+  pointer-events: none;
+}
+
+body.silence #log-toggle {
+  opacity: 0.35;
 }
 
 #setup {
@@ -565,7 +605,7 @@ button.armed {
 }
 
 [data-tip]::after {
-  content: attr(data-tip);
+  content: attr(data-tip) / "";
   position: absolute;
   top: calc(100% + 4px);
   left: 50%;
@@ -585,7 +625,7 @@ button.armed {
 }
 
 [data-tip]:hover::after,
-[data-tip]:focus-visible::after,
+[data-tip]:focus-visible:not(:active)::after,
 .tipwrap:focus-within::after {
   opacity: 1;
   transition-delay: 0.3s;
@@ -848,4 +888,234 @@ body.dropping::after {
   color: var(--ink);
   font: italic 300 1.3rem var(--serif);
   pointer-events: none;
+}
+
+/* The monk is thinking: one dot, breathing where his words begin. */
+#think {
+  position: absolute;
+  top: 38vh;
+  left: 50%;
+  transform: translate(-50%, 0.9em);
+  opacity: 0;
+  transition: opacity 1.2s ease;
+  pointer-events: none;
+}
+
+#think i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ink);
+  animation: breathe 2.4s ease-in-out infinite;
+}
+
+body.thinking #think {
+  opacity: 0.55;
+  transition-delay: 0.6s;
+}
+
+/* His last words wait, faded, while he thinks of the next. */
+#monk.stale {
+  opacity: 0.22;
+}
+
+@media (max-height: 640px) {
+  #think {
+    top: 17vh;
+  }
+}
+
+/* With the panel open, the room steps aside rather than being covered. */
+@media (min-width: 900px) {
+  #room {
+    transition: transform 0.6s ease;
+  }
+  body.log-open #room {
+    transform: translateX(-13rem);
+  }
+}
+
+#log h3 {
+  margin: 1.8rem 0 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 400;
+  font-style: italic;
+  letter-spacing: 0.12em;
+  color: var(--dim);
+}
+
+#log h3:empty {
+  display: none;
+}
+
+#log .fine {
+  font-size: 0.85rem;
+  font-style: italic;
+  color: var(--faint);
+}
+
+#log nav.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.1rem;
+  margin: 0 0 1.4rem;
+}
+
+#log nav.actions button,
+#log .choice button,
+#log button.forget,
+#log .visit button.when {
+  display: inline;
+  margin: 0;
+  padding: 0.15rem 0;
+  border: none;
+  border-radius: 0;
+  font-size: 0.95rem;
+  font-style: italic;
+  color: var(--dim);
+}
+
+#log nav.actions button:hover,
+#log .choice button:hover,
+#log button.forget:hover,
+#log .visit button.when:hover {
+  color: var(--ink);
+}
+
+#log .settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0 0 1.4rem;
+}
+
+#log .choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.9rem;
+}
+
+#log .choice .label {
+  width: 3.4rem;
+  font-size: 0.8rem;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+}
+
+#log .choice button.on {
+  color: var(--ink);
+  border-bottom: 1px solid var(--dim);
+}
+
+#log p.mem {
+  display: flex;
+  gap: 0.8rem;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 0 0 0.5rem;
+}
+
+#log button.forget {
+  flex: none;
+  font-size: 0.8rem;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+
+#log p.mem:hover button.forget,
+#log .visit:hover button.forget,
+#log button.forget.armed,
+#log button.forget:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  #log button.forget {
+    opacity: 0.7;
+  }
+}
+
+#log .visit {
+  margin: 0 0 0.9rem;
+}
+
+#log .visit .summary {
+  margin: 0.1rem 0 0.2rem;
+  font-size: 0.92rem;
+  color: var(--dim);
+}
+
+#log .visit .said {
+  margin: 0.6rem 0 0 0.8rem;
+  padding-left: 0.8rem;
+  border-left: 1px solid var(--faint);
+}
+
+/* The path's end: after a long silence, one quiet way on. */
+#stay,
+#sit-end {
+  position: fixed;
+  left: 50%;
+  bottom: 9vh;
+  transform: translateX(-50%);
+  z-index: 3;
+  font-size: 1.05rem;
+  font-style: italic;
+  color: var(--dim);
+  opacity: 0;
+  transition: opacity 6s ease, color 0.4s;
+}
+
+#stay.on {
+  opacity: 0.8;
+}
+
+#stay:hover,
+#sit-end:hover {
+  color: var(--ink);
+}
+
+#sit-end:not([hidden]) {
+  opacity: 0.7;
+  transition-duration: 0.8s;
+}
+
+/* Sitting together: the words go, the sky dims, nothing but the room. */
+body.sitting #room,
+body.bowed #room {
+  opacity: 0;
+  transition: opacity 6s ease;
+  pointer-events: none;
+}
+
+body.sitting #sky {
+  opacity: 0.45;
+  transition: opacity 8s ease;
+}
+
+#sky {
+  transition: opacity 4s ease;
+}
+
+#star-card.pinned {
+  pointer-events: auto;
+}
+
+#star-card button.let-go {
+  margin-top: 0.6rem;
+  padding: 0;
+  font-size: 0.85rem;
+  font-style: italic;
+  color: var(--dim);
+}
+
+#star-card button.let-go:hover {
+  color: var(--ink);
+}
+
+#gate .lead[hidden] {
+  display: none;
 }

@@ -78,6 +78,9 @@ let voiceRun: Promise<void> | undefined;
 let fetcher: ReturnType<typeof Bun.spawn> | undefined;
 
 /** Stop any download in progress (the companion is going away). */
+/** Where Claude stands (as last checked; the page's /ready polls check it again). */
+export const monkStatus = (): Step => monk;
+
 export function stopFetch() {
   fetcher?.kill();
 }

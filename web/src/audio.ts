@@ -106,6 +106,11 @@ export class Player {
     return heard;
   }
 
+  /** Let a sound finish first (the bell): nothing of the voice starts before then. */
+  hold(seconds: number) {
+    this.cursor = Math.max(this.cursor, audio().currentTime + seconds);
+  }
+
   /** Start of a new reply. */
   reset() {
     this.played = [];

@@ -13,6 +13,12 @@ export type Star = {
   view: string; // the view as a visitor holds it
   plain: string; // what seeing through it means, in a sentence
   matters: string; // why that matters for a life
+  /** The open room: a light they found (insight), something they're working through
+   * (thread), or one of the path's lights, walked long ago (ring). */
+  kind?: "insight" | "thread" | "ring";
+  theirs?: string;
+  remembrance?: string;
+  at?: string;
 };
 
 type Live = Star & { level: number; target: number; born: number; label: number };
@@ -43,11 +49,30 @@ export class Sky {
     requestAnimationFrame(this.frame);
   }
 
-  setStars(list: Star[]) {
+  /** Open room or path: the open sky is wider and its names quieter, as it fills over time. */
+  open = false;
+
+  setStars(list: Star[], open = false) {
     this.stars.clear();
     this.edges = [];
     this.silenceAt = 0;
+    this.open = open;
     for (const s of list) this.stars.set(s.id, { ...s, level: 0, target: 0, born: 0, label: 0 });
+  }
+
+  /** A new star, joined to those it grew from (the open room's lights come one by one). */
+  add(s: Star, instant = false) {
+    this.stars.set(s.id, { ...s, level: 0, target: 0, born: 0, label: 0 });
+    if (s.kind === "thread") this.glimmer(s.id, instant);
+    else this.dissolve(s.id, instant);
+  }
+
+  remove(id: string) {
+    const s = this.stars.get(id);
+    if (!s) return;
+    s.target = 0;
+    this.edges = this.edges.filter((e) => e.from !== id && e.to !== id);
+    setTimeout(() => this.stars.get(id)?.target === 0 && this.stars.delete(id), 4000);
   }
 
   /** The visible star under a point (page coordinates), lit ones first. */
@@ -83,7 +108,7 @@ export class Sky {
     }
     // Later lights may connect back to this one too (if walked out of order).
     for (const o of this.stars.values())
-      if (o.target === 1 && o.after.includes(id) && !this.edges.some((e) => e.from === id && e.to === o.id))
+      if (o.target === 1 && o.id !== id && o.after.includes(id) && !this.edges.some((e) => e.from === id && e.to === o.id))
         this.edges.push({ from: id, to: o.id, t0: instant ? 0 : now() + 0.8 });
   }
 
@@ -94,6 +119,8 @@ export class Sky {
   /** 0..1: how much of the sky is lit. Used for the faint dawn. */
   private progress() {
     const all = [...this.stars.values()];
+    // The open sky has no end: it warms slowly with every light, never all the way.
+    if (this.open) return 1 - Math.exp(-all.filter((s) => s.target === 1 && s.kind !== "ring").length / 24);
     return all.length ? all.filter((s) => s.target === 1).length / all.length : 0;
   }
 
@@ -109,7 +136,7 @@ export class Sky {
     // The sky lives above the monk's words; on short windows that band is narrow.
     const short = this.h <= 640;
     const [bottom, height] = short ? [0.145, 0.12] : [0.33, 0.27];
-    const span = Math.min(this.w * 0.42, this.h * (short ? 0.3 : 0.45));
+    const span = Math.min(this.w * (this.open ? 0.46 : 0.42), this.h * (short ? 0.3 : this.open ? 0.6 : 0.45));
     return [this.w / 2 + x * span, this.h * (bottom - y * height)];
   }
 
@@ -186,7 +213,8 @@ export class Sky {
       const a = s.level * flick * (1 - fade);
       // A newly seen-through view blooms, then settles.
       const bloom = s.born ? Math.max(0, 1 - (t - s.born) / 5) : 0;
-      const glow = 6 + 22 * s.level + 50 * bloom;
+      const small = s.kind === "ring" ? 0.45 : 1;
+      const glow = (6 + 22 * s.level + 50 * bloom) * small;
       const g = ctx.createRadialGradient(x, y, 0, x, y, glow);
       g.addColorStop(0, `rgba(255,246,226,${0.42 * a})`);
       g.addColorStop(0.25, `rgba(255,246,226,${0.12 * a})`);
@@ -197,13 +225,13 @@ export class Sky {
       ctx.fill();
       ctx.fillStyle = `rgba(255,250,240,${a})`;
       ctx.beginPath();
-      ctx.arc(x, y, 1 + 1.6 * s.level, 0, Math.PI * 2);
+      ctx.arc(x, y, (1 + 1.6 * s.level) * small, 0, Math.PI * 2);
       ctx.fill();
 
       // Name, whispered once the view is seen through.
-      if (s.target === 1) {
+      if (s.target === 1 && s.name) {
         s.label += (1 - s.label) * (1 - Math.exp(-dt * 0.4));
-        ctx.fillStyle = `rgba(233,228,216,${0.42 * s.label * (1 - sil)})`;
+        ctx.fillStyle = `rgba(233,228,216,${(this.open ? 0.3 : 0.42) * s.label * (1 - sil)})`;
         ctx.font = "italic 300 13px 'Cormorant Garamond', Georgia, serif";
         ctx.textAlign = "center";
         ctx.fillText(s.name, x, y + 20);

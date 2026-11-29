@@ -1,8 +1,5 @@
-import { query, tool, createSdkMcpServer, type SDKUserMessage, type Query } from "@anthropic-ai/claude-agent-sdk";
-import { z } from "zod";
-import { PATH, SILENCE, CORE_IDS } from "./curriculum.ts";
-import { MONK_PROMPT } from "./prompt.ts";
-import { DATA_DIR, save, type Sitting } from "./state.ts";
+import { query, type McpSdkServerConfigWithInstance, type SDKUserMessage, type Query } from "@anthropic-ai/claude-agent-sdk";
+import { DATA_DIR, type Line } from "./state.ts";
 
 export type MonkEvent =
   | { type: "turn"; turn: number }
@@ -12,7 +9,37 @@ export type MonkEvent =
   | { type: "glimmer"; id: string }
   | { type: "dissolve"; id: string; name: string; plain: string; theirs: string; remembrance: string }
   | { type: "silence" }
+  // open room
+  | { type: "remembered"; memory: { id: string; note: string; kind: string; theme?: string } }
+  | { type: "forgot"; id: string }
+  | { type: "insight"; star: unknown }
+  | { type: "bell" }
+  | { type: "sit"; minutes: number; focus: string }
+  | { type: "bow" }
   | { type: "error"; message: string };
+
+/** A conversation the monk can resume, rewind and keep checkpoints in. */
+export type Conversation = {
+  sessionId?: string;
+  resumeAt?: string;
+  transcript: Line[];
+  checkpoints: { lines: number; session: string; at: string }[];
+};
+
+/** What kind of sitting this is: its prompt, its tools, and where it keeps itself. */
+export interface Room {
+  kind: "path" | "open";
+  prompt: string;
+  conv: Conversation;
+  tools(emit: (e: MonkEvent) => void, monk: Monk): McpSdkServerConfigWithInstance;
+  /** Tools the monk calls before speaking (lookups, the bell); the rest come after. */
+  preSpeech?: Set<string>;
+  /** Extra state saved with each checkpoint, to return to it. */
+  snapshot(): Record<string, unknown>;
+  save(): void;
+  /** A hidden first message for a new conversation, if any. */
+  opening(): Promise<string | undefined>;
+}
 
 /** Minds the visitor can choose from. The first is the default. */
 export const MODELS = [
@@ -51,9 +78,17 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   }
 }
 
-const DONE = "Your reply was already delivered. End your turn now, with no further words.";
-const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
-const viewId = z.enum(PATH.map((n) => n.id) as [string, ...string[]]);
+export const DONE = "Your reply was already delivered. End your turn now, with no further words.";
+export const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
+
+/** Are these words really the visitor's own (said in their last few messages)? */
+export function ownWords(transcript: Line[], quoted: string) {
+  const recent = transcript.filter((l) => l.who === "you").slice(-4).map((l) => l.text).join(" ");
+  const said = new Set(recent.toLowerCase().match(/[a-z']+/g) ?? []);
+  const words = quoted.toLowerCase().match(/[a-z']+/g) ?? [];
+  const found = words.filter((w) => said.has(w)).length;
+  return words.length >= 4 && found / words.length >= 0.7;
+}
 
 export class Monk {
   private inbox = new Inbox();
@@ -63,120 +98,24 @@ export class Monk {
   generating = false;
 
   constructor(
-    private sitting: Sitting,
+    readonly room: Room,
     private emit: (e: MonkEvent) => void,
     private model: string = DEFAULT_MODEL,
   ) {}
 
-  private tools() {
-    const s = this.sitting;
-    const remaining = () => CORE_IDS.filter((id) => !s.dissolved[id]);
-    return createSdkMcpServer({
-      name: "zen",
-      version: "0.1.0",
-      tools: [
-        tool(
-          "search_teachings",
-          "Search all teaching notes and sources for a word or idea.",
-          { query: z.string() },
-          async ({ query }) => {
-            const words = query.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
-            const hits = [...PATH, { ...SILENCE, view: "", insight: "", consequences: [], pitfalls: [] }]
-              .flatMap((n) =>
-                [
-                  ...n.sources.map((x) => `[${n.id}] ${x.ref}: ${x.gist}`),
-                  ...n.consequences.map((c) => `[${n.id}] consequence: ${c}`),
-                  ...n.pitfalls.map((p) => `[${n.id}] pitfall: ${p}`),
-                ].filter((line) => words.some((w) => line.toLowerCase().includes(w))),
-              )
-              .slice(0, 12);
-            return text(hits.length ? hits.join("\n") : "Nothing in the notes covers this. Say so honestly if it matters.");
-          },
-        ),
-        tool(
-          "notice_view",
-          "The visitor has expressed or clearly holds this view.",
-          { view_id: viewId, their_words: z.string() },
-          async ({ view_id, their_words }) => {
-            if (!s.noticed[view_id]) this.emit({ type: "glimmer", id: view_id });
-            s.noticed[view_id] = their_words;
-            save(s);
-            return text(`Noted. ${DONE}`);
-          },
-        ),
-        tool(
-          "remember_commitment",
-          "Record a premise the visitor has granted, in their words.",
-          { statement: z.string() },
-          async ({ statement }) => {
-            s.commitments.push(statement);
-            save(s);
-            return text(`Commitments so far:\n${s.commitments.map((c) => `- ${c}`).join("\n")}\n\n${DONE}`);
-          },
-        ),
-        tool(
-          "dissolve_view",
-          "The visitor has genuinely seen through this view and said the insight in their own words (check the signs in the notes).",
-          {
-            view_id: viewId,
-            their_words: z.string().describe("The visitor's own words stating the insight, quoted from their recent messages."),
-            how_they_saw_it: z.string(),
-            remembrance: z
-              .string()
-              .describe(
-                "Shown to the visitor when they look back at this light: how they got there in this conversation. Second person, past tense, quiet. " +
-                  "At most 30 words. Mostly what they did and said (their examples, their words in quotes); at most a light touch on where it led. Never 'you saw', 'you learned', 'you realised', 'you understood', no lesson or moral, no doctrine words.",
-              ),
-          },
-          async ({ view_id, their_words, how_they_saw_it, remembrance }) => {
-            // The light has to be earned in the visitor's own words, not the monk's.
-            const recent = s.transcript.filter((l) => l.who === "you").slice(-4).map((l) => l.text).join(" ");
-            const said = new Set(recent.toLowerCase().match(/[a-z']+/g) ?? []);
-            const quoted = their_words.toLowerCase().match(/[a-z']+/g) ?? [];
-            const found = quoted.filter((w) => said.has(w)).length;
-            if (quoted.length < 4 || found / quoted.length < 0.7)
-              return text(
-                "Not yet: the visitor hasn't put this in their own words. Name the insight plainly, say why it matters, and ask them to say it themselves. " +
-                  DONE,
-              );
-            if (!s.dissolved[view_id]) {
-              s.order.push(view_id);
-              const n = PATH.find((x) => x.id === view_id)!;
-              this.emit({ type: "dissolve", id: view_id, name: n.name, plain: n.plain, theirs: their_words, remembrance });
-            }
-            s.dissolved[view_id] = how_they_saw_it;
-            s.seen = { ...s.seen, [view_id]: their_words };
-            s.remembered = { ...s.remembered, [view_id]: remembrance };
-            save(s);
-            const left = remaining();
-            return text(
-              left.length
-                ? `Seen through. Stay with it: let it land before anything new. Still held somewhere: ${left.join(", ")}. ${DONE}`
-                : "Every view on the path is seen through. When the visitor stops holding even the middle, you may enter_silence.",
-            );
-          },
-        ),
-        tool("enter_silence", "End the sitting. Only when every non-optional view is dissolved.", {}, async () => {
-          const left = remaining();
-          if (left.length) return text(`Not yet. Still held: ${left.join(", ")}.`);
-          s.silence = true;
-          save(s);
-          this.emit({ type: "silence" });
-          return text("The lights go out. Say almost nothing.");
-        }),
-      ],
-    });
+  private get conv() {
+    return this.room.conv;
   }
 
   start() {
-    const s = this.sitting;
+    const s = this.conv;
     this.q = query({
       prompt: this.inbox,
       options: {
         model: this.model,
-        systemPrompt: MONK_PROMPT,
+        systemPrompt: this.room.prompt,
         tools: [],
-        mcpServers: { zen: this.tools() },
+        mcpServers: { zen: this.room.tools(this.emit, this) },
         allowedTools: ["mcp__zen__*"],
         settingSources: [],
         strictMcpConfig: true,
@@ -190,8 +129,14 @@ export class Monk {
       },
     });
     this.pump().catch((e) => this.emit({ type: "error", message: String(e?.message ?? e) }));
-    if (!s.sessionId) this.say("[the visitor sits down]", { hidden: true });
+    this.room
+      .opening()
+      .then((first) => {
+        if (first && !this.closed) this.say(first, { hidden: true });
+      })
+      .catch((e) => this.emit({ type: "error", message: String(e?.message ?? e) }));
   }
+  private closed = false;
 
   private async pump() {
     for await (const m of this.q!) {
@@ -199,9 +144,9 @@ export class Monk {
       if (sid) this.sid = sid;
       // A fresh sitting: remember its conversation right away. After a rewind, the old
       // conversation and resume point stay until the new branch has a finished turn.
-      if (sid && !this.sitting.sessionId) {
-        this.sitting.sessionId = sid;
-        save(this.sitting);
+      if (sid && !this.conv.sessionId) {
+        this.conv.sessionId = sid;
+        this.room.save();
       }
       if ((m.type === "assistant" || m.type === "user") && "uuid" in m && m.uuid) this.lastEntry = m.uuid;
       if (m.type === "stream_event" && !this.interrupting) {
@@ -210,7 +155,8 @@ export class Monk {
           this.blockStart = true;
           // Once the monk has spoken and moved on to bookkeeping, anything it says
           // after is a repeat: the visitor already heard the reply.
-          if (ev.content_block.type === "tool_use" && this.reply.trim() && !this.spoken) {
+          const lookup = ev.content_block.type === "tool_use" && this.room.preSpeech?.has(ev.content_block.name.replace(/^mcp__zen__/, ""));
+          if (ev.content_block.type === "tool_use" && !lookup && this.reply.trim() && !this.spoken) {
             this.spoken = true;
             this.emit({ type: "said", turn: this.turn });
           }
@@ -243,7 +189,7 @@ export class Monk {
     this.generating = false;
     const t = this.reply.trim();
     if (t) {
-      const s = this.sitting;
+      const s = this.conv;
       if (this.sid && this.sid !== s.sessionId) {
         // The branch made by a rewind is real now: it is the conversation from here on.
         s.sessionId = this.sid;
@@ -251,20 +197,11 @@ export class Monk {
       }
       s.transcript.push({ who: "monk", text: t });
       if (this.lastEntry && s.sessionId)
-        s.checkpoints.push({
-          lines: s.transcript.length,
-          session: s.sessionId,
-          at: this.lastEntry,
-          noticed: structuredClone(s.noticed),
-          dissolved: structuredClone(s.dissolved),
-          order: [...s.order],
-          commitments: [...s.commitments],
-          silence: s.silence,
-        });
-      save(s);
+        s.checkpoints.push({ lines: s.transcript.length, session: s.sessionId, at: this.lastEntry, ...this.room.snapshot() });
+      this.room.save();
     }
-    const cp = this.sitting.checkpoints.at(-1);
-    this.emit({ type: "done", turn: this.turn, text: t, checkpoint: cp?.lines === this.sitting.transcript.length ? cp.lines : undefined });
+    const cp = this.conv.checkpoints.at(-1);
+    this.emit({ type: "done", turn: this.turn, text: t, checkpoint: cp?.lines === this.conv.transcript.length ? cp.lines : undefined });
   }
 
   /**
@@ -280,11 +217,11 @@ export class Monk {
       await Promise.race([closed, new Promise((r) => setTimeout(r, 4000))]);
       this.interrupting = undefined;
       const heard = (opts.heard ?? this.reply).trim();
-      if (heard) this.sitting.transcript.push({ who: "monk", text: heard + " —" });
+      if (heard) this.conv.transcript.push({ who: "monk", text: heard + " —" });
       note = heard ? `[interrupted: they heard only "${heard}"]\n` : "[interrupted before they heard anything]\n";
     } else if (opts.heard !== undefined && opts.heard.trim() !== this.reply.trim()) {
       // Reply finished generating but the visitor cut off playback partway.
-      const s = this.sitting;
+      const s = this.conv;
       const last = s.transcript.at(-1);
       if (last?.who === "monk") {
         if (opts.heard.trim()) last.text = opts.heard.trim() + " —";
@@ -298,8 +235,9 @@ export class Monk {
         ? `[interrupted: they heard only "${opts.heard.trim()}"]\n`
         : "[interrupted before they heard anything]\n";
     }
-    if (!opts.hidden) this.sitting.transcript.push({ who: "you", text: words });
-    save(this.sitting);
+    if (this.notes.length) note = this.notes.splice(0).join("\n") + "\n" + note;
+    if (!opts.hidden) this.conv.transcript.push({ who: "you", text: words });
+    this.room.save();
     this.turn++;
     this.reply = "";
     this.spoken = false;
@@ -308,7 +246,14 @@ export class Monk {
     this.inbox.push(note + words);
   }
 
+  /** A quiet note for the monk, given with the visitor's next words (nothing is interrupted). */
+  note(text: string) {
+    this.notes.push(text);
+  }
+  private notes: string[] = [];
+
   close() {
+    this.closed = true;
     this.q?.close();
   }
 }

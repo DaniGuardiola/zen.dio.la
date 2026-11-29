@@ -5,11 +5,14 @@ import { mountControls } from "./controls.ts";
 
 /** Companion versions this page can talk to, and the newest one released. */
 const MIN_COMPANION = "0.1.0";
-const LATEST_COMPANION = "0.4.1";
+const LATEST_COMPANION = "0.5.0";
+/** The open room needs a companion that has one. */
+const OPEN_COMPANION = "0.5.0";
 const DMG = "https://github.com/DaniGuardiola/zen.dio.la/releases/latest/download/zen.dmg";
 // Served by a companion itself (any loopback port, except the Vite dev server)?
 const LOCAL = /^(127\.0\.0\.1|localhost)$/.test(location.hostname) && location.port !== "5173";
 const COMPANION = LOCAL ? location.origin : "http://127.0.0.1:47470";
+const MAC = /Mac/.test(navigator.platform) && navigator.maxTouchPoints < 2;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const sky = new Sky($<HTMLCanvasElement>("sky"));
@@ -21,15 +24,21 @@ const logEl = $("log");
 const linesEl = $("lines");
 mountControls($("controls"));
 
+type Room = "path" | "open";
+type Line = { who: "monk" | "you"; text: string; cp?: number };
+
 let ws: WebSocket | undefined;
+let room: Room = "path";
 let reply = ""; // the monk's current reply, as received
 let shown = 0; // characters of it revealed so far
 let generating = false;
+/** The monk is thinking: the last reply stays, faded, until the first new word. */
+let stale = false;
 let voiceOn = false;
 let stopMic: (() => void) | undefined;
 let replaced = false;
 /** `cp`: this monk line is a point the visitor can return to (see rewind). */
-let transcript: { who: "monk" | "you"; text: string; cp?: number }[] = [];
+let transcript: Line[] = [];
 
 const player = new Player(
   (on) => send({ type: "audible", on }),
@@ -37,6 +46,21 @@ const player = new Player(
     if (voiceOn) reveal(Math.max(shown, heardToChars(heard)));
   },
 );
+
+const store = {
+  get: (k: string) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set: (k: string, v: string) => {
+    try {
+      localStorage.setItem(k, v);
+    } catch {}
+  },
+};
 
 // --- connection -------------------------------------------------------------
 
@@ -46,10 +70,18 @@ const cmp = (a: string, b: string) => {
   return 0;
 };
 
+type Choice = { id: string; name: string; note: string };
 type Health = {
   version: string;
   install?: "brew" | "app" | "dev";
-  sitting?: { lines: number; lights: number; silence: boolean }; models?: { id: string; name: string; note: string }[]; defaultModel?: string; voices?: { id: string; name: string; note: string }[]; defaultVoice?: string };
+  sitting?: { lines: number; lights: number; silence: boolean };
+  open?: { visits: number; lights: number; last?: string };
+  models?: Choice[];
+  defaultModel?: string;
+  voices?: Choice[];
+  defaultVoice?: string;
+};
+let companion: Health | undefined;
 
 async function health(waiting = false): Promise<Health | undefined> {
   try {
@@ -68,34 +100,46 @@ async function loopbackPermission(): Promise<string> {
   }
 }
 
-function gate(html: string) {
+/** Has this browser ever found zen? Then "no answer" means zen isn't open, not missing. */
+const known = () => store.get("zen:known") === "1";
+
+/** A screen before the room. `lead`: "the room is dark." above it (the first and last screens). */
+function gate(html: string, lead = true) {
   $("room").hidden = true;
   $("gate").hidden = false;
+  $("gate").querySelector<HTMLElement>(".lead")!.hidden = !lead;
   $("gate-body").innerHTML = html;
 }
 
-const INSTALL = `
-  <p>zen needs a small app on your Mac. It uses Claude, and voice models that stay on your machine.</p>
+const HOMEBREW = `<details class="brew"><summary>or with Homebrew</summary><code>brew install --cask daniguardiola/tap/zen-dio-la</code></details>`;
+
+const LANDING = `
+  <p>An old monk sits here. Bring him what you believe, or whatever is on your mind.</p>
   <a class="primary" id="download" href="${DMG}">download for Mac</a>
-  <details class="brew">
-    <summary>or use Homebrew</summary>
-    <code>brew install daniguardiola/tap/zen
-brew services start daniguardiola/tap/zen</code>
-  </details>
-  <p class="fine">Apple Silicon Macs</p>`;
+  <p class="fine">for Apple Silicon Macs · it uses your Claude account</p>
+  <a class="quiet" id="have-it" href="zen://open">already have zen? open it</a>
+  ${HOMEBREW}`;
+
+const NOT_MAC = `
+  <p>An old monk sits here. Bring him what you believe, or whatever is on your mind.</p>
+  <p class="fine">zen sits on a Mac. Come back from one.</p>`;
 
 const OPEN_IT = `
-  <p>Open <b>zen.dmg</b> from your Downloads, drag zen into Applications, and open it.</p>
-  <p class="fine waiting">this page will open by itself once zen is running</p>
+  <p>Open <b>zen.dmg</b> and drag zen into Applications. Then open zen.</p>
+  <p class="fine">If your browser asks to reach devices on your network, allow it: that's this page finding zen on your Mac.</p>
+  <p class="fine waiting">the room opens by itself once zen is running</p>
   <a class="quiet" href="${DMG}">download again</a>`;
+
+const NOT_OPEN = `
+  <p>zen isn't open on this Mac.</p>
+  <a class="primary" id="open-zen" href="zen://open">open zen</a>
+  <p class="fine waiting">the room opens by itself once it's running</p>
+  <a class="quiet" href="${DMG}">download it again</a>`;
 
 let watching: number | undefined;
 
-/** No companion yet: offer it, and keep looking so the page opens by itself once it runs. */
-function install(downloaded = false) {
-  gate(downloaded ? OPEN_IT : INSTALL);
-  const dl = document.getElementById("download");
-  if (dl) dl.addEventListener("click", () => setTimeout(() => install(true), 300));
+/** Keep looking for zen, and go in by itself once it answers. */
+function watch() {
   clearInterval(watching);
   watching = setInterval(async () => {
     if ($("gate").hidden || !(await health(true))) return;
@@ -104,62 +148,67 @@ function install(downloaded = false) {
   }, 2000) as unknown as number;
 }
 
+/** No zen: offer it (or, for someone who has it, a way to open it). */
+function install(state: "new" | "downloaded" | "closed" = known() ? "closed" : "new") {
+  if (state === "new" && !MAC && !LOCAL) return gate(NOT_MAC);
+  gate(state === "downloaded" ? OPEN_IT : state === "closed" ? NOT_OPEN : LANDING);
+  document.getElementById("download")?.addEventListener("click", () => setTimeout(() => install("downloaded"), 300));
+  // "already have it": the click opens zen, and lets the page ask to reach it.
+  document.getElementById("have-it")?.addEventListener("click", () => setTimeout(() => enter(), 400));
+  if (state !== "new") watch();
+}
+
 async function boot() {
-  if (!LOCAL && (await loopbackPermission()) !== "granted") {
-    gate(`<p>Sit, and the room will open.</p><button class="primary" id="retry">enter</button>`);
-    $("retry").onclick = () => enter();
-    return;
-  }
-  enter();
+  if (LOCAL || (await loopbackPermission()) === "granted") return enter();
+  // Someone new hears what zen is before anything asks to reach their Mac.
+  if (!known()) return install("new");
+  gate(`<button class="primary" id="retry">enter</button>`);
+  $("retry").onclick = () => enter();
 }
 
 async function enter() {
   audio().resume(); // we have a user gesture (or a local page): unlock audio now
   const h = await health();
   if (!h && !LOCAL && (await loopbackPermission()) === "denied") {
-    gate(`<p>Your browser is keeping this page from reaching zen on your Mac. Click the icon at the left of the address bar, allow it to reach devices on your network (local network access), then try again.</p>
-      <button class="primary" id="retry">try again</button>`);
+    gate(
+      `<p>Your browser is keeping this page from reaching zen on your Mac. Click the icon at the left of the address bar, allow it to reach devices on your network (local network access), then try again.</p>
+      <button class="primary" id="retry">try again</button>`,
+      false,
+    );
     $("retry").onclick = () => enter();
     return;
   }
   if (!h) return install();
+  store.set("zen:known", "1");
+  companion = h;
   clearInterval(watching);
   if (cmp(h.version, MIN_COMPANION) < 0) {
-    if (h.install === "app")
-      gate(`<p>Your zen app (${h.version}) is too old for this room. Download the new one and replace it in Applications.</p>
-        <a class="primary" href="${DMG}">download zen</a>`);
-    else {
-      gate(`<p>Your companion (${h.version}) is too old for this room.</p>
-        <code>brew upgrade daniguardiola/tap/zen</code>
-        <button class="primary" id="update">update now</button>`);
+    if (h.install === "brew") {
+      gate(`<p>Your zen (${h.version}) is too old for this room.</p><button class="primary" id="update">update now</button>`, false);
       $("update").onclick = update;
-    }
+    } else gate(`<p>Your zen app (${h.version}) is too old for this room. Download the new one and replace it in Applications.</p><a class="primary" href="${DMG}">download zen</a>`, false);
     return;
   }
-  if (cmp(h.version, LATEST_COMPANION) < 0) console.info(`zen companion ${LATEST_COMPANION} is available (you have ${h.version})`);
+  if (cmp(h.version, LATEST_COMPANION) < 0) console.info(`zen ${LATEST_COMPANION} is available (you have ${h.version})`);
   preflight(h);
 }
 
 // --- preflight --------------------------------------------------------------------
 // Once zen is found, the page gets everything ready by itself (Claude, the voice, the
-// microphone) on a dark, quiet screen, then offers one thing: sit. Options wait behind
-// "customize".
+// microphone) on a dark, quiet screen, then offers one thing: sit. The other room, and
+// writing instead of speaking, wait quietly underneath.
 
-type Prefs = { mode: "speak" | "write"; model?: string; voice?: string };
+type Prefs = { mode: "speak" | "write"; room?: Room; model?: string; voice?: string };
 
 function loadPrefs(): Prefs {
   try {
-    return { mode: "speak", ...JSON.parse(localStorage.getItem("zen:prefs") ?? "{}") };
+    return { mode: "speak", ...JSON.parse(store.get("zen:prefs") ?? "{}") };
   } catch {
     return { mode: "speak" };
   }
 }
 
-function savePrefs(p: Prefs) {
-  try {
-    localStorage.setItem("zen:prefs", JSON.stringify(p));
-  } catch {}
-}
+const savePrefs = (p: Prefs) => store.set("zen:prefs", JSON.stringify(p));
 
 type Step = { state: "checking" | "working" | "ready" | "needed" | "error"; message?: string; fix?: string; done?: number; total?: number };
 
@@ -174,8 +223,7 @@ async function micPermission(): Promise<Step> {
     if (err.name === "NotFoundError") return { state: "needed", message: "No microphone found. Plug one in, or write instead." };
     if (/system/i.test(err.message))
       return { state: "needed", message: "macOS is keeping the microphone from your browser. Allow it in System Settings → Privacy & Security → Microphone, then reload this page." };
-    if (err.name === "NotAllowedError")
-      return { state: "needed", message: "The microphone is blocked. Allow it from the icon at the left of the address bar, then try again." };
+    if (err.name === "NotAllowedError") return { state: "needed", message: "The microphone is blocked. Allow it from the icon at the left of the address bar, then try again." };
     return { state: "error", message: `The microphone isn't available (${err.message}).` };
   }
 }
@@ -192,88 +240,80 @@ function quietly(name: "claude" | "voice" | "mic", st: Step) {
   return "preparing the voice";
 }
 
+const ROOM_WORDS: Record<Room, string> = { path: "walk the path", open: "just talk" };
+
 let preparing = 0;
 
 function preflight(h: Health) {
   const run = ++preparing;
-  const models = h.models ?? [];
-  const voices = h.voices ?? [];
   const prefs = loadPrefs();
-  if (!models.some((m) => m.id === prefs.model)) prefs.model = h.defaultModel ?? models[0]?.id;
-  if (!voices.some((v) => v.id === prefs.voice)) prefs.voice = h.defaultVoice ?? voices[0]?.id;
-  const choice = (name: string, value: string, label: string, note: string, on: boolean) =>
-    `<label class="opt"><input type="radio" name="${name}" value="${value}" ${on ? "checked" : ""}/><span>${label}<small>${note}</small></span></label>`;
+  const canOpen = cmp(h.version, OPEN_COMPANION) >= 0;
+  // Which room the door opens to: where they last sat; after the path's silence, the open room.
+  const first: Room = !canOpen ? "path" : (prefs.room ?? (h.sitting?.silence ? "open" : "path"));
+  const begun = (r: Room) => (r === "path" ? !!h.sitting?.lines && !h.sitting.silence : !!h.open?.visits);
+  const other: Room = first === "path" ? "open" : "path";
   gate(`
-    <p id="pf-status" class="fine waiting">preparing the room</p>
+    <p id="pf-status" class="fine">preparing the room</p>
     <div id="pf-bar" class="bar" hidden><i></i></div>
-    <div id="pf-need" hidden><p id="pf-msg"></p><code id="pf-fix" hidden></code>
-      <div class="prep-actions"><button class="quiet" id="pf-retry">try again</button><button class="quiet" id="pf-write" hidden>write instead</button></div></div>
-    <button class="primary" id="sit" hidden>${h.sitting?.lines ? "return" : "sit"}</button>
-    <button class="link" id="pf-custom" hidden>customize</button>
-    <form id="setup" hidden>
-      <fieldset>
-        <legend>sit and</legend>
-        ${choice("mode", "speak", "speak", "out loud", prefs.mode === "speak")}
-        ${choice("mode", "write", "write", "in silence", prefs.mode === "write")}
-      </fieldset>
-      ${models.length ? `<fieldset><legend>with</legend>${models.map((m) => choice("model", m.id, m.name, m.note, m.id === prefs.model)).join("")}</fieldset>` : ""}
-      ${voices.length > 1 ? `<fieldset id="voice-choice" ${prefs.mode === "speak" ? "" : "hidden"}><legend>hearing</legend>${voices.map((v) => choice("voice", v.id, v.name, v.note, v.id === prefs.voice)).join("")}</fieldset>` : ""}
-      <div class="prep-actions">
-        <button type="button" class="quiet" id="pf-open">open a saved sitting</button>
-        ${h.sitting?.lines ? `<button type="button" class="quiet" id="begin-again">begin again</button>` : ""}
-      </div>
-    </form>`);
-  $("pf-open").onclick = () => pickSitting();
+    <div id="pf-need" hidden>
+      <p id="pf-msg"></p>
+      <button class="primary" id="pf-terminal" hidden>open Terminal</button>
+      <details id="pf-cmd" hidden><summary>or run it yourself</summary><code id="pf-fix"></code></details>
+      <p class="fine" id="pf-after" hidden>this page carries on once you're signed in</p>
+      <div class="prep-actions"><button class="quiet" id="pf-retry" hidden>try again</button><button class="quiet" id="pf-write" hidden>write instead</button></div>
+    </div>
+    <button class="primary" id="sit" hidden>${begun(first) ? "return" : "sit"}</button>
+    <button class="link" id="sit-other" hidden>${canOpen ? `or ${ROOM_WORDS[other]}` : ""}</button>
+    <button class="link" id="pf-mode" hidden></button>
+    <button class="link" id="pf-early" hidden>write while the voice arrives</button>`);
 
   let mic: Step | undefined;
   const askMic = () => {
     mic = { state: "checking" };
-    micPermission().then((m) => (mic = m));
+    micPermission().then((m) => {
+      mic = m;
+      tick();
+    });
   };
   if (prefs.mode === "speak") askMic();
   let retry = false;
   let ready = false;
+  let stuckOn: string | undefined;
 
-  const form = $<HTMLFormElement>("setup");
-  form.addEventListener("change", () => {
-    const f = new FormData(form);
-    prefs.mode = f.get("mode") === "write" ? "write" : "speak";
-    prefs.model = String(f.get("model") ?? prefs.model ?? "");
-    prefs.voice = String(f.get("voice") ?? prefs.voice ?? "");
+  const mode = $("pf-mode");
+  const syncMode = () => (mode.textContent = prefs.mode === "speak" ? "write instead" : "speak instead");
+  syncMode();
+  mode.onclick = () => {
+    prefs.mode = prefs.mode === "speak" ? "write" : "speak";
     savePrefs(prefs);
-    const vc = document.getElementById("voice-choice");
-    if (vc) vc.hidden = prefs.mode !== "speak";
+    syncMode();
     if (prefs.mode === "speak" && !mic) askMic();
     tick();
-  });
-  $("pf-custom").onclick = () => (form.hidden = !form.hidden);
+  };
   $("pf-retry").onclick = () => {
     retry = true;
     if (mic && mic.state !== "ready") askMic();
     tick();
   };
-  $("pf-write").onclick = () => {
-    (form.querySelector('input[value="write"]') as HTMLInputElement).checked = true;
-    form.dispatchEvent(new Event("change"));
+  $("pf-write").onclick = () => sit(first, "write");
+  $("pf-early").onclick = () => sit(first, "write", false);
+  $("pf-terminal").onclick = async () => {
+    const r = await fetch(`${COMPANION}/terminal`, { method: "POST", targetAddressSpace: "loopback" } as RequestInit).catch(() => undefined);
+    if (!r?.ok) $("pf-cmd").setAttribute("open", "");
   };
-  const again = document.getElementById("begin-again");
-  if (again)
-    twoStep(again, "forget this sitting?", async () => {
-      await fetch(`${COMPANION}/reset`, { method: "POST", targetAddressSpace: "loopback" } as RequestInit).catch(() => {});
-      document.body.classList.remove("silence");
-      transcript = [];
-      enter();
-    });
-  $("sit").onclick = () => {
-    if (!ready) return;
+  $("sit").onclick = () => ready && sit(first, prefs.mode);
+  $("sit-other").onclick = () => canOpen && sit(other, prefs.mode === "speak" && !ready ? "write" : prefs.mode, !!ready);
+
+  /** In. `keep`: remember this as how they sit (not when it's only for now). */
+  function sit(r: Room, how: Prefs["mode"], keep = true) {
     preparing++;
-    savePrefs(prefs);
+    if (keep) savePrefs({ ...prefs, room: r, mode: how });
+    else savePrefs({ ...prefs, room: r });
     audio().resume(); // this click is the gesture that lets the monk be heard
     goFull(); // ...and that lets the room fill the screen
-    voiceId = prefs.voice ?? "";
-    connect(prefs.model);
-    if (prefs.mode === "speak") setVoice(true);
-  };
+    connect(r, { write: how === "write" });
+    if (how === "speak") setVoice(true);
+  }
 
   let timer: number | undefined;
   async function tick() {
@@ -301,18 +341,28 @@ function preflight(h: Health) {
     status.hidden = !busy || (!!stuck && busy[0] !== "voice");
     $("pf-need").hidden = !stuck;
     $("sit").hidden = !ready;
-    $("pf-custom").hidden = !ready && !stuck;
-    if (stuck) {
+    $("sit-other").hidden = !ready || !canOpen;
+    $("pf-mode").hidden = !ready && !(stuck && stuck[0] === "mic");
+    const claudeOk = r.monk.state === "ready";
+    // The voice is the slow part, the first time: they can go in and write meanwhile.
+    $("pf-early").hidden = !(claudeOk && speak && busy?.[0] === "voice" && !stuck);
+    if (stuck && stuckOn !== stuck[1].message) {
+      stuckOn = stuck[1].message;
+      const isClaude = stuck[0] === "claude";
       $("pf-msg").textContent = stuck[1].message ?? "Something went wrong.";
-      $("pf-fix").hidden = !stuck[1].fix;
+      $("pf-terminal").hidden = !(isClaude && stuck[1].fix);
+      $("pf-cmd").hidden = !stuck[1].fix;
       $("pf-fix").textContent = stuck[1].fix ?? "";
-      $("pf-write").hidden = stuck[0] === "claude";
+      $("pf-after").hidden = !isClaude;
+      $("pf-retry").hidden = isClaude; // (Claude is checked again by itself)
+      $("pf-write").hidden = isClaude;
     }
     if (busy) status.textContent = quietly(busy[0], busy[1]);
     const dl = steps.find(([n, st]) => n === "voice" && st.state === "working" && st.total);
     bar.hidden = !dl;
     if (dl) (bar.firstElementChild as HTMLElement).style.width = `${Math.min(100, (100 * (dl[1].done ?? 0)) / dl[1].total!).toFixed(1)}%`;
-    timer = setTimeout(tick, ready ? 3000 : 700) as unknown as number;
+    // Once ready, look in now and then, and only while the page is in front (the voice sleeps if nobody's here).
+    timer = setTimeout(tick, ready ? (document.hidden ? 15000 : 3000) : 700) as unknown as number;
   }
   tick();
 }
@@ -326,35 +376,57 @@ function leave() {
 }
 
 async function update() {
-  gate(`<p>Updating. The room will reopen by itself.</p>`);
+  gate(`<p>Updating. The room will reopen by itself.</p>`, false);
   await fetch(`${COMPANION}/update`, { method: "POST", targetAddressSpace: "loopback" } as RequestInit).catch(() => {});
   const wait = async () => ((await health())?.version && cmp((await health())!.version, MIN_COMPANION) >= 0 ? enter() : setTimeout(wait, 2000));
   setTimeout(wait, 4000);
 }
 
-let model = "";
-let voiceId = "";
+let connOpts: { write?: boolean; fromPath?: boolean } = {};
 
-function connect(m = model) {
-  model = m;
+function connect(r: Room = room, opts: { write?: boolean; fromPath?: boolean } = connOpts) {
+  room = r;
+  connOpts = { write: opts.write }; // (coming from the path happens once)
   replaced = false;
-  ws = new WebSocket(COMPANION.replace(/^http/, "ws") + "/ws?" + new URLSearchParams({ model, voice: voiceId }));
-  ws.onmessage = (e) => onMessage(JSON.parse(e.data));
+  const p = loadPrefs();
+  const q = new URLSearchParams({ room: r, model: p.model ?? "", voice: p.voice ?? "", mode: opts.write ? "write" : "speak" });
+  if (opts.fromPath) q.set("from", "path");
+  const sock = (ws = new WebSocket(COMPANION.replace(/^http/, "ws") + "/ws?" + q));
+  sock.onmessage = (e) => onMessage(JSON.parse(e.data));
   audio().resume().then(startAmbience); // resolves once audio is allowed (after a click)
-  ws.onclose = () => {
+  sock.onclose = () => {
+    if (ws !== sock) return; // an older socket, already replaced
     generating = false;
+    think(false);
     // No companion, no room: stop the voice and the room tone.
     player.stop();
     stopAmbience();
     if (replaced) return;
     setTimeout(async () => {
       if (await health()) return connect();
-      install();
+      install("closed");
     }, 1500);
   };
   $("gate").hidden = true;
   $("room").hidden = false;
-  if (loadPrefs().mode !== "speak") input.focus(); // speaking: nothing on screen but the dark
+  document.body.dataset.room = r;
+  think(true); // until the monk's first words (or the sitting so far) arrive
+  if (opts.write) input.focus(); // speaking: nothing on screen but the dark
+}
+
+/** Into the other room (or the same one, freshly: a new mind or voice). */
+function switchRoom(r: Room, opts: { fromPath?: boolean } = {}) {
+  const speak = voiceOn;
+  replaced = true;
+  if (voiceOn) setVoice(false);
+  ws?.close();
+  document.body.classList.remove("silence", "bowed");
+  hideStay();
+  logEl.hidden = true;
+  syncLog();
+  savePrefs({ ...loadPrefs(), room: r });
+  connect(r, { write: !speak, fromPath: opts.fromPath });
+  if (speak) setVoice(true);
 }
 
 function send(msg: object) {
@@ -423,10 +495,21 @@ function heardToChars(heard: string) {
   return i;
 }
 
+/** The monk is thinking: one dot, breathing where his words will be. */
+function think(on: boolean) {
+  document.body.classList.toggle("thinking", on);
+}
+
+/** Is the monk done (said, shown, heard)? */
+const quiet = () => !generating && shown >= reply.length && !player.playing;
+
 // Text mode: reveal at the pace of speech, so reading feels like listening.
 let lastAudio = 0; // when the monk's voice last played or arrived
+let youAt = 0; // when the visitor's words last appeared
 
 setInterval(() => {
+  // Their words stay until the monk has finished answering them, then fade.
+  if (youEl.style.opacity === "1" && quiet() && !stale && performance.now() - youAt > 2500 && document.activeElement !== input) youEl.style.opacity = "0";
   if (shown >= reply.length || !present) return;
   if (player.playing) lastAudio = performance.now();
   // In voice mode the words follow the voice, unless the voice has gone quiet for a while
@@ -435,6 +518,12 @@ setInterval(() => {
   const next = reply.slice(shown).match(/^\s*\S+/);
   reveal(shown + (next ? next[0].length : 1));
 }, 210);
+
+function you(text: string) {
+  youEl.style.opacity = "1";
+  youEl.textContent = text;
+  youAt = performance.now();
+}
 
 function cutOff(): string | undefined {
   const midReply = generating || shown < reply.length || player.playing;
@@ -448,18 +537,26 @@ function cutOff(): string | undefined {
 
 // --- protocol ---------------------------------------------------------------
 
+type OpenStar = { id: string; title: string; theirs: string; remembrance: string; theme: string; related: string[]; at: string; pos: [number, number] };
+type Thread = { id: string; note: string; theme: string; pos: [number, number] };
+type Memory = { id: string; note: string; kind: string; theme?: string };
+type VisitLine = { id: string; start: string; summary?: string };
+type OpenHello = { stars: OpenStar[]; threads: Thread[]; memories: Memory[]; visits: VisitLine[]; path: number };
+
 type Msg =
   | {
       type: "hello";
+      room?: Room;
       version: string;
       sky: Star[];
       noticed: string[];
       dissolved: string[];
       silence: boolean;
-      transcript: typeof transcript;
+      transcript: Line[];
       checkpoints: number[];
       seen?: Record<string, string>;
       remembered?: Record<string, string>;
+      open?: OpenHello;
     }
   | { type: "turn"; turn: number }
   | { type: "delta"; turn: number; text: string }
@@ -471,48 +568,110 @@ type Msg =
   | { type: "audio"; id: string; sr: number; pcm: string; words: { w: string; s: number; e: number }[]; text: string }
   | { type: "hearing"; text: string }
   | { type: "you"; text: string; display?: string }
+  | { type: "remembered"; memory: Memory & { pos?: [number, number] } }
+  | { type: "forgot"; id: string }
+  | { type: "insight"; star: OpenStar & { resolves?: string } }
+  | { type: "let-go"; id: string }
+  | { type: "visit"; id: string; transcript: Line[] }
+  | { type: "visit-gone"; id: string }
+  | { type: "sit"; minutes: number; focus: string }
+  | { type: "bell" | "bow" | "sit-end" }
   | { type: "duck" | "unduck" | "barge" | "replaced" | "spoken" | "turn-end" }
   | { type: "error"; message: string };
+
+/** The open room's state on this page. */
+let openRoomData: OpenHello = { stars: [], threads: [], memories: [], visits: [], path: 0 };
+
+const insightStar = (s: OpenStar): Star => ({
+  id: s.id,
+  name: s.title,
+  after: s.related,
+  pos: s.pos,
+  optional: false,
+  view: "",
+  plain: "",
+  matters: "",
+  kind: "insight",
+  theirs: s.theirs,
+  remembrance: s.remembrance,
+  at: s.at,
+});
+const threadStar = (t: Thread): Star => ({ id: `m:${t.id}`, name: "", after: [], pos: t.pos, optional: false, view: t.note, plain: "", matters: "", kind: "thread" });
+
+/** The path, once walked, stays in the open sky as a small closed ring of lights. */
+function ringStars(n: number): Star[] {
+  return Array.from({ length: n }, (_, i) => {
+    const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
+    return { id: `ring:${i}`, name: "", after: i ? [`ring:${i - 1}`] : [], pos: [Math.cos(a) * 0.07, 0.07 + Math.sin(a) * 0.06] as [number, number], optional: false, view: "", plain: "", matters: "", kind: "ring" as const };
+  });
+}
 
 function onMessage(m: Msg) {
   switch (m.type) {
     case "hello": {
-      sky.setStars(m.sky);
-      if (location.hash === "#sky") return demo(m.sky);
-      m.noticed.forEach((id) => sky.glimmer(id, true));
-      m.dissolved.forEach((id) => sky.dissolve(id, true));
-      seen = { ...(m.seen ?? {}) };
-      remembered = { ...(m.remembered ?? {}) };
-      if (m.silence) silence(true);
-      else document.body.classList.remove("silence");
+      room = m.room ?? "path";
+      document.body.dataset.room = room;
+      if (room === "open" && m.open) {
+        openRoomData = m.open;
+        sky.setStars([], true);
+        for (const s of ringStars(m.open.path)) sky.add(s, true);
+        for (const s of m.open.stars) sky.add(insightStar(s), true);
+        for (const t of m.open.threads) sky.add(threadStar(t), true);
+        document.body.classList.remove("silence");
+      } else {
+        sky.setStars(m.sky);
+        if (location.hash === "#sky") return demo(m.sky);
+        m.noticed.forEach((id) => sky.glimmer(id, true));
+        m.dissolved.forEach((id) => sky.dissolve(id, true));
+        seen = { ...(m.seen ?? {}) };
+        remembered = { ...(m.remembered ?? {}) };
+        if (m.silence) silence(true);
+        else document.body.classList.remove("silence");
+      }
       transcript = m.transcript;
       for (const cp of m.checkpoints ?? []) if (transcript[cp - 1]) transcript[cp - 1]!.cp = cp;
       const last = [...transcript].reverse().find((l) => l.who === "monk");
       reply = last?.text ?? "";
       shown = reply.length;
+      stale = false;
+      monkEl.classList.remove("stale");
       render();
+      // Nothing said yet: the monk is about to greet them. Otherwise, it's their turn.
+      think(!transcript.length && !(room === "path" && m.silence));
       renderLog();
       break;
     }
     case "turn":
       lastAudio = performance.now() + 3000; // the monk needs a moment to think before the voice starts
-      reply = "";
-      shown = 0;
       generating = true;
       player.reset();
-      render();
+      // His last words stay, faded, until the new ones begin.
+      stale = true;
+      monkEl.classList.add("stale");
+      think(true);
       break;
     case "delta":
+      if (stale) {
+        stale = false;
+        monkEl.classList.remove("stale");
+        reply = "";
+        shown = 0;
+        think(false);
+      }
       reply += m.text;
       render();
       break;
     case "done":
       generating = false;
-      if (reply.trim() !== m.text) reply = m.text;
+      think(false);
+      if (stale) {
+        // A turn with no words (only bookkeeping, or nothing to say): the old words stay.
+        stale = false;
+        monkEl.classList.remove("stale");
+      } else if (reply.trim() !== m.text) reply = m.text;
       render();
       if (m.text) transcript.push({ who: "monk", text: m.text, cp: m.checkpoint });
       renderLog();
-      setTimeout(() => (youEl.style.opacity = "0"), 800);
       break;
     case "glimmer":
       sky.glimmer(m.id);
@@ -530,12 +689,11 @@ function onMessage(m: Msg) {
       break;
     case "voice":
       micBtn.dataset.state = m.state;
-      micBtn.dataset.tip =
-        m.message ?? { loading: "waking the voice…", on: "listening · click to write instead", off: "speak", error: "voice unavailable" }[m.state];
-      if (m.message) {
-        youEl.style.opacity = "1";
-        youEl.textContent = m.state === "error" ? `voice: ${m.message}` : `${m.message}…`;
-      } else if (m.state === "on") youEl.textContent = "";
+      micBtn.dataset.tip = { loading: "waking the voice…", on: "listening · click to stop", off: "speak", error: "voice unavailable" }[m.state];
+      // Word from the room goes in a toast; the visitor's line is only for their words.
+      if (m.state === "error") toast(`the voice couldn't start${m.message ? `: ${m.message}` : ""}`);
+      else if (m.state === "loading") toast("the voice is waking");
+      else if (m.state === "on" && !store.get("zen:spoke")) you("listening"); // the first time: say so, once
       break;
     case "audio":
       lastAudio = performance.now();
@@ -553,18 +711,76 @@ function onMessage(m: Msg) {
       break;
     }
     case "you":
-      youEl.style.opacity = "1";
-      youEl.textContent = m.display ?? m.text;
+      store.set("zen:spoke", "1");
+      you(m.display ?? m.text);
       transcript.push({ who: "you", text: m.text });
       renderLog();
       break;
     case "hearing":
-      youEl.style.opacity = "1";
-      youEl.textContent = m.text;
+      store.set("zen:spoke", "1");
+      you(m.text);
+      break;
+    case "remembered": {
+      const had = openRoomData.memories.findIndex((x) => x.id === m.memory.id);
+      if (had >= 0) openRoomData.memories[had] = m.memory;
+      else openRoomData.memories.push(m.memory);
+      if (m.memory.kind === "working-on" && m.memory.pos) {
+        sky.remove(`m:${m.memory.id}`);
+        sky.add(threadStar({ id: m.memory.id, note: m.memory.note, theme: m.memory.theme ?? "", pos: m.memory.pos }));
+      }
+      showSeen("remembered", m.memory.note, 7000);
+      renderLog();
+      break;
+    }
+    case "forgot":
+      openRoomData.memories = openRoomData.memories.filter((x) => x.id !== m.id);
+      sky.remove(`m:${m.id}`);
+      showSeen("forgotten", "", 4000);
+      renderLog();
+      break;
+    case "insight": {
+      const s = m.star;
+      openRoomData.stars.push(s);
+      if (s.resolves) {
+        sky.remove(`m:${s.resolves}`);
+        openRoomData.memories = openRoomData.memories.filter((x) => x.id !== s.resolves);
+      }
+      sky.add(insightStar(s));
+      setTimeout(() => bell(), 600);
+      setTimeout(() => showSeen(s.title, `“${s.theirs}”`), 1400);
+      renderLog();
+      break;
+    }
+    case "let-go":
+      openRoomData.stars = openRoomData.stars.filter((x) => x.id !== m.id);
+      sky.remove(m.id);
+      break;
+    case "visit":
+      showVisit(m.id, m.transcript);
+      break;
+    case "visit-gone":
+      openRoomData.visits = openRoomData.visits.filter((x) => x.id !== m.id);
+      renderLog();
+      break;
+    case "bell":
+      // The monk rings it before he speaks: the bowl first, his words after it fades.
+      bell(1.4);
+      player.hold(3.5);
+      lastAudio = performance.now() + 4000;
+      break;
+    case "sit":
+      sitTogether(m.minutes);
+      break;
+    case "sit-end":
+      endSit(false);
+      break;
+    case "bow":
+      // After a farewell, the room goes quiet: only the sky. Anything brings it back.
+      afterWords(() => document.body.classList.add("bowed"));
       break;
     case "replaced":
       replaced = true;
-      gate(`<p>The monk is sitting with you in another window.</p><button class="primary" id="retry">sit here instead</button>`);
+      gate(`<p>The monk is sitting with you in another window.</p><button class="primary" id="retry">sit here instead</button>`, false);
       $("retry").onclick = () => enter();
       break;
     case "error":
@@ -573,11 +789,75 @@ function onMessage(m: Msg) {
   }
 }
 
+/** Do something once the monk has finished: said, shown and heard. */
+function afterWords(fn: () => void) {
+  const wait = () => (quiet() ? fn() : setTimeout(wait, 300));
+  setTimeout(wait, 600);
+}
+
 function silence(instant = false) {
   sky.silence(instant);
   document.body.classList.add("silence");
   if (!instant) setTimeout(() => bell(1.6), 1200);
+  // Afterwards, for those who want it, one way on: the open room.
+  if (companion && cmp(companion.version, OPEN_COMPANION) >= 0) setTimeout(showStay, instant ? 3000 : 32000);
 }
+
+const stayEl = $("stay");
+function showStay() {
+  if (!document.body.classList.contains("silence") || room !== "path") return;
+  stayEl.hidden = false;
+  requestAnimationFrame(() => stayEl.classList.add("on"));
+}
+function hideStay() {
+  stayEl.classList.remove("on");
+  stayEl.hidden = true;
+}
+stayEl.addEventListener("click", () => switchRoom("open", { fromPath: true }));
+
+// --- sitting together, in silence (the open room) ---------------------------------
+
+let sit: { start: number; minutes: number; timer: number; endsAt: number } | undefined;
+const sitEl = $("sit-end");
+
+function sitTogether(minutes: number) {
+  afterWords(() => {
+    if (sit) return;
+    const start = performance.now();
+    sit = { start, minutes, endsAt: start + minutes * 60_000, timer: 0 };
+    document.body.classList.add("sitting");
+    bell(0.8);
+    showSeen("sitting", "", 4000);
+    sit.timer = setTimeout(() => {
+      // Three soft strikes, then the room comes back.
+      bell(0.7);
+      setTimeout(() => bell(0.6), 2500);
+      setTimeout(() => endSit(true), 5000);
+    }, minutes * 60_000) as unknown as number;
+  });
+}
+
+/** `done`: the time was up (the page tells the monk); otherwise they ended it. */
+function endSit(done: boolean, words?: string) {
+  if (!sit) return;
+  clearTimeout(sit.timer);
+  const minutes = (performance.now() - sit.start) / 60_000;
+  sit = undefined;
+  document.body.classList.remove("sitting");
+  sitEl.hidden = true;
+  if (done) send({ type: "sat", minutes, ended: "time" });
+  else if (words !== undefined) send({ type: "sat", minutes, ended: "visitor", words });
+}
+
+let sitHint: number | undefined;
+/** A touch during the sit shows the way out, briefly. */
+function showSitExit() {
+  if (!sit) return;
+  sitEl.hidden = false;
+  clearTimeout(sitHint);
+  sitHint = setTimeout(() => (sitEl.hidden = true), 5000) as unknown as number;
+}
+sitEl.addEventListener("click", () => endSit(false, ""));
 
 // --- input ------------------------------------------------------------------
 
@@ -586,9 +866,9 @@ $("say").addEventListener("submit", (e) => {
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
+  if (sit && text.split(/\s+/).length >= 4) endSit(false);
   const heard = cutOff();
-  youEl.style.opacity = "1";
-  youEl.textContent = text;
+  you(text);
   transcript.push({ who: "you", text });
   renderLog();
   send({ type: "say", text, heard });
@@ -599,9 +879,11 @@ $("say").addEventListener("submit", (e) => {
 function twoStep(btn: HTMLElement, ask: string, act: () => void) {
   const label = btn.textContent;
   let armed: number | undefined;
-  btn.onclick = () => {
+  btn.onclick = (e) => {
+    e.stopPropagation();
     if (armed) {
       clearTimeout(armed);
+      armed = undefined;
       return act();
     }
     btn.textContent = ask;
@@ -623,6 +905,7 @@ async function setVoice(on: boolean) {
     player.stop();
     send({ type: "voice", on: false });
     micBtn.dataset.state = "off";
+    micBtn.dataset.tip = "speak";
     return;
   }
   voiceOn = true;
@@ -642,21 +925,29 @@ async function setVoice(on: boolean) {
     voiceOn = false;
     document.body.classList.toggle("voice", false);
     micBtn.dataset.state = "error";
-    youEl.style.opacity = "1";
-    youEl.textContent = "the microphone is not available";
+    toast("the microphone isn't available");
     console.error(err);
   }
 }
 
 micBtn.addEventListener("click", () => setVoice(!voiceOn));
 
-$("log-toggle").addEventListener("click", () => (logEl.hidden = !logEl.hidden));
+// --- the side panel: what was said, and how you sit --------------------------------
+
+function syncLog() {
+  document.body.classList.toggle("log-open", !logEl.hidden);
+}
+$("log-toggle").addEventListener("click", () => {
+  logEl.hidden = !logEl.hidden;
+  if (!logEl.hidden) renderLog();
+  syncLog();
+  ($("log-toggle") as HTMLButtonElement).blur();
+});
 
 // Sitting fills the screen. Leaving fullscreen (Esc) leaves a small way back, top left.
 const fullBtn = $("full");
 function goFull() {
-  if (document.fullscreenEnabled && !document.fullscreenElement)
-    document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
+  if (document.fullscreenEnabled && !document.fullscreenElement) document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
 }
 function syncFull() {
   fullBtn.hidden = !document.fullscreenEnabled || !!document.fullscreenElement;
@@ -665,58 +956,161 @@ fullBtn.addEventListener("click", goFull);
 document.addEventListener("fullscreenchange", syncFull);
 syncFull();
 
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+/** A row of quiet words that do things. */
+function actions(items: [string, () => void, string?][]) {
+  const nav = el("nav", "actions");
+  for (const [label, act, ask] of items) {
+    const b = el("button", undefined, label);
+    if (ask) twoStep(b, ask, act);
+    else b.onclick = act;
+    nav.append(b);
+  }
+  return nav;
+}
+
+/** Choices (the voice, the mind): small words, the current one bright. */
+function choices(label: string, list: Choice[] | undefined, current: string | undefined, pick: (id: string) => void) {
+  if (!list || list.length < 2) return undefined;
+  const row = el("div", "choice");
+  row.append(el("span", "label", label));
+  for (const c of list) {
+    const b = el("button", c.id === current ? "on" : undefined, c.name);
+    b.title = c.note;
+    b.onclick = () => pick(c.id);
+    row.append(b);
+  }
+  return row;
+}
+
 function renderLog() {
+  if (logEl.hidden) return; // drawn when opened
   linesEl.innerHTML = "";
+  const p = loadPrefs();
+  const other: Room = room === "path" ? "open" : "path";
+  const canOpen = !!companion && cmp(companion.version, OPEN_COMPANION) >= 0;
+  linesEl.append(
+    actions([
+      ...(canOpen ? ([[ROOM_WORDS[other], () => switchRoom(other)]] as [string, () => void][]) : []),
+      ["save", () => saveSitting()],
+      ["open a saved one", () => pickSitting()],
+      ...(room === "path" ? ([["begin again", () => beginAgain(), "forget this sitting?"]] as [string, () => void, string][]) : []),
+    ]),
+  );
+  const settings = el("div", "settings");
+  const voice = choices("voice", companion?.voices, p.voice ?? companion?.defaultVoice, (id) => {
+    savePrefs({ ...loadPrefs(), voice: id });
+    send({ type: "voice-id", id });
+    renderLog();
+  });
+  const mind = choices("mind", companion?.models, p.model ?? companion?.defaultModel, (id) => {
+    savePrefs({ ...loadPrefs(), model: id });
+    switchRoom(room); // the same conversation, with another mind
+  });
+  if (voice) settings.append(voice);
+  if (mind) settings.append(mind);
+  if (settings.childElementCount) linesEl.append(settings);
+
+  if (room === "open") {
+    const mem = el("section", "memory");
+    mem.append(el("h3", undefined, "what the monk remembers"));
+    if (!openRoomData.memories.length) mem.append(el("p", "fine", "nothing yet"));
+    for (const m of openRoomData.memories) {
+      const row = el("p", "mem", m.note);
+      const f = el("button", "forget", "forget");
+      twoStep(f, "forget this?", () => send({ type: "forget", id: m.id }));
+      row.append(f);
+      mem.append(row);
+    }
+    mem.append(el("p", "fine", "kept on this Mac. The monk reads it each time you sit, through your Claude account."));
+    linesEl.append(mem);
+    if (openRoomData.visits.length) {
+      const earlier = el("section", "earlier");
+      earlier.append(el("h3", undefined, "earlier"));
+      for (const v of [...openRoomData.visits].reverse()) {
+        const row = el("div", "visit");
+        row.dataset.id = v.id;
+        const head = el("button", "when", fuzzyDate(v.start));
+        head.onclick = () => send({ type: "visit", id: v.id });
+        row.append(head);
+        if (v.summary) row.append(el("p", "summary", v.summary));
+        const go = el("button", "forget", "let this go");
+        twoStep(go, "let this visit go?", () => send({ type: "let-visit-go", id: v.id }));
+        row.append(go);
+        earlier.append(row);
+      }
+      linesEl.append(earlier);
+    }
+    linesEl.append(el("h3", undefined, transcript.length ? "today" : ""));
+  }
+
+  const said = el("div", "said");
   transcript.forEach((l, i) => {
-    const p = document.createElement("p");
-    p.className = l.who;
-    p.textContent = l.text;
+    const line = el("p", l.who, l.text);
     // Any earlier reply of the monk's is a place to return to; the sitting forks from there.
     if (l.cp && i < transcript.length - 1) {
-      const back = document.createElement("button");
-      back.className = "return";
-      back.textContent = "return here";
+      const back = el("button", "return", "return here");
       twoStep(back, "forget what came after?", () => {
         logEl.hidden = true;
+        syncLog();
         if (voiceOn) player.stop();
         send({ type: "rewind", lines: l.cp });
       });
-      p.append(back);
+      line.append(back);
     }
-    linesEl.append(p);
+    said.append(line);
   });
-  const reset = document.createElement("button");
-  reset.textContent = "begin again";
-  twoStep(reset, "forget this sitting?", () => {
-    document.body.classList.remove("silence");
-    transcript = [];
-    logEl.hidden = true;
-    send({ type: "reset" });
-  });
-  const keep = document.createElement("button");
-  keep.textContent = "save this sitting";
-  keep.onclick = () => saveSitting();
-  const open = document.createElement("button");
-  open.textContent = "open a saved sitting";
-  open.onclick = () => pickSitting();
-  const change = document.createElement("button");
-  change.textContent = "change how you sit";
-  change.onclick = () => {
-    logEl.hidden = true;
-    leave();
-  };
-  linesEl.append(keep, open, change, reset);
+  linesEl.append(said);
+  if (room === "open")
+    linesEl.append(actions([["forget everything", () => send({ type: "forget", id: "all" }), "all of it, and the sky too?"]]));
+}
+
+function beginAgain() {
+  document.body.classList.remove("silence");
+  hideStay();
+  transcript = [];
+  logEl.hidden = true;
+  syncLog();
+  send({ type: "reset" });
+}
+
+/** An earlier visit, read back in the panel, under its date. */
+function showVisit(id: string, lines: Line[]) {
+  const row = linesEl.querySelector<HTMLElement>(`.visit[data-id="${CSS.escape(id)}"]`);
+  if (!row) return;
+  const open = row.querySelector(".said");
+  if (open) return void open.remove();
+  const said = el("div", "said");
+  for (const l of lines) said.append(el("p", l.who, l.text));
+  row.append(said);
+}
+
+/** "a sunday evening, late november": time as it's remembered, not as it's logged. */
+function fuzzyDate(iso: string) {
+  const d = new Date(iso);
+  const h = d.getHours();
+  const part = h < 5 ? "night" : h < 12 ? "morning" : h < 17 ? "afternoon" : h < 22 ? "evening" : "night";
+  const day = d.getDate();
+  const when = day <= 10 ? "early" : day <= 20 ? "mid" : "late";
+  const month = d.toLocaleDateString("en-US", { month: "long" }).toLowerCase();
+  const weekday = d.toLocaleDateString("en-US", { weekday: "long" }).toLowerCase();
+  const recent = Date.now() - d.getTime() < 6 * 86400_000;
+  return recent ? `${weekday} ${part}` : `a ${weekday} ${part}, ${when} ${month}`;
 }
 
 // --- saving and opening sittings ---------------------------------------------------
-// A sitting saves to a .zen file (the conversation, the lights, and the monk's memory of
-// it) to continue later or on another Mac. Open one from the ··· panel, from "customize",
-// or by dropping the file anywhere on the page.
+// Everything saves to a .zen file (the conversations, the lights, what the monk
+// remembers) to continue later or on another Mac. Open one from the ··· panel, or by
+// dropping the file anywhere on the page.
 
 function toast(text: string) {
-  const t = document.createElement("div");
-  t.className = "toast";
-  t.textContent = text;
+  const t = el("div", "toast", text);
   document.body.append(t);
   setTimeout(() => t.classList.add("gone"), 3500);
   setTimeout(() => t.remove(), 5000);
@@ -729,21 +1123,21 @@ async function saveSitting() {
     const blob = new Blob([await r.text()], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `zen sitting ${new Date().toISOString().slice(0, 10)}.zen`;
+    a.download = `zen ${new Date().toISOString().slice(0, 10)}.zen`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-    toast("saved. open it again any time to carry on.");
+    toast(room === "open" ? "saved. it holds what the monk remembers too: keep it somewhere private." : "saved. open it again any time to carry on.");
   } catch (e) {
-    toast(`couldn't save the sitting (${(e as Error).message})`);
+    toast(`couldn't save (${(e as Error).message})`);
   }
 }
 
 function pickSitting() {
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = ".zen,application/json";
-  input.onchange = () => input.files?.[0] && openSitting(input.files[0]);
-  input.click();
+  const pick = document.createElement("input");
+  pick.type = "file";
+  pick.accept = ".zen,application/json";
+  pick.onchange = () => pick.files?.[0] && openSitting(pick.files[0]);
+  pick.click();
 }
 
 async function openSitting(file: File) {
@@ -751,7 +1145,7 @@ async function openSitting(file: File) {
   try {
     data = JSON.parse(await file.text());
   } catch {
-    return toast("that file isn't a saved sitting");
+    return toast("that file isn't a saved zen");
   }
   try {
     const r = await fetch(`${COMPANION}/import`, {
@@ -760,15 +1154,17 @@ async function openSitting(file: File) {
       body: JSON.stringify(data),
       targetAddressSpace: "loopback",
     } as RequestInit);
-    const res = (await r.json()) as { ok: boolean; error?: string };
-    if (!res.ok) return toast(res.error ?? "couldn't open that sitting");
+    const res = (await r.json()) as { ok: boolean; error?: string; room?: Room };
+    if (!res.ok) return toast(res.error ?? "couldn't open that");
     logEl.hidden = true;
+    syncLog();
     document.body.classList.remove("silence");
-    toast("the sitting is back. carry on where you left off.");
-    // In the room, the companion sends the sitting over; before it, show "return".
+    toast("it's back.");
+    // In the room, the companion sends it over; before it, the door shows "return".
     if ($("room").hidden) enter();
+    else if (res.room && res.room !== room) switchRoom(res.room);
   } catch (e) {
-    toast(`couldn't open the sitting (${(e as Error).message})`);
+    toast(`couldn't open it (${(e as Error).message})`);
   }
 }
 
@@ -794,8 +1190,18 @@ addEventListener("drop", (e) => {
 });
 
 addEventListener("keydown", (e) => {
-  if (e.key === "Escape") logEl.hidden = true;
-  else if (document.activeElement !== input && e.key.length === 1 && !e.metaKey && !e.ctrlKey) input.focus();
+  if (document.body.classList.contains("bowed")) document.body.classList.remove("bowed");
+  if (sit) return void (e.key === "Escape" ? showSitExit() : undefined);
+  if (e.key === "Escape") {
+    logEl.hidden = true;
+    syncLog();
+    pinned = undefined;
+    card.hidden = true;
+  } else if (document.activeElement !== input && e.key.length === 1 && !e.metaKey && !e.ctrlKey && $("gate").hidden) input.focus();
+});
+addEventListener("pointerdown", () => {
+  document.body.classList.remove("bowed");
+  if (sit) showSitExit();
 });
 
 /** #sky: watch the whole path light up, then go out (no conversation). */
@@ -803,7 +1209,12 @@ function demo(stars: Star[]) {
   $("room").hidden = true;
   const order = ["solid-self", "witness", "essence", "motion", "causation", "nihilism", "two-truths", "emptiness-absolute", "nirvana-elsewhere", "middle-position"];
   stars.forEach((s, i) => setTimeout(() => sky.glimmer(s.id), 300 + i * 150));
-  order.forEach((id, i) => setTimeout(() => { sky.dissolve(id); bell(0.5); }, 2500 + i * 2200));
+  order.forEach((id, i) =>
+    setTimeout(() => {
+      sky.dissolve(id);
+      bell(0.5);
+    }, 2500 + i * 2200),
+  );
   setTimeout(() => silence(), 2500 + order.length * 2200 + 2000);
 }
 
@@ -817,56 +1228,68 @@ const seenEl = $("seen");
 const card = $("star-card");
 let seenTimer: number | undefined;
 
-/** When a light appears, say in a line what was just seen; it fades after a while. */
-function showSeen(name: string, plain: string) {
+/** When a light appears (or the monk remembers something), say it in a line; it fades. */
+function showSeen(name: string, plain: string, ms = 11000) {
   seenEl.innerHTML = "";
-  const n = document.createElement("span");
-  n.className = "name";
-  n.textContent = name;
-  const p = document.createElement("span");
-  p.textContent = plain;
-  seenEl.append(n, p);
+  seenEl.append(el("span", "name", name), el("span", undefined, plain));
   seenEl.classList.add("on");
   clearTimeout(seenTimer);
-  seenTimer = setTimeout(() => seenEl.classList.remove("on"), 11000) as unknown as number;
+  seenTimer = setTimeout(() => seenEl.classList.remove("on"), ms) as unknown as number;
 }
 
+/** A star clicked stays open (with a way to let it go, in the open room). */
+let pinned: string | undefined;
+
 /** Point at a star to see what it was: the view you held, what you saw, why it matters. */
-function showCard(x: number, y: number) {
+function showCard(x: number, y: number, pin = false) {
   const hit = sky.starAt(x, y);
-  if (hit && !hit.star.view) return; // an older companion doesn't say what lights mean
-  document.body.style.cursor = hit ? "help" : "";
-  if (!hit) return void (card.hidden = true);
-  const { star, lit, at } = hit;
+  if (!pin && pinned) return;
+  if (pin) pinned = hit?.star.id;
+  // Only what's been seen through has a card: an unlit view would give the game away.
+  const worth = hit && (hit.star.kind ? hit.star.kind !== "ring" || hit.lit : hit.lit && !!hit.star.view);
+  document.body.style.cursor = worth ? "help" : "";
+  if (!hit || !worth) return void ((card.hidden = true), (pinned = undefined));
+  const { star, at } = hit;
   const row = (label: string, text: string) => {
-    const p = document.createElement("p");
-    const l = document.createElement("span");
-    l.className = "label";
-    l.textContent = label;
-    p.append(l, text);
+    const p = el("p");
+    p.append(el("span", "label", label), text);
     return p;
   };
   card.innerHTML = "";
-  if (lit) {
-    const h = document.createElement("p");
-    h.className = "name";
-    h.textContent = star.name;
-    const memory = document.createElement("p");
-    memory.className = "memory";
-    memory.textContent = remembered[star.id] || star.plain;
-    card.append(h, memory);
+  if (star.kind === "thread") card.append(el("p", "name", "something you're working through"), el("p", "memory", star.view));
+  else if (star.kind === "ring") card.append(el("p", "name", "the path"), el("p", "memory", "ten lights, walked one by one, and then let go."));
+  else if (star.kind === "insight") {
+    card.append(el("p", "name", star.name), el("p", "memory", star.remembrance ?? ""));
+    if (star.theirs) card.append(row("in your words", `“${star.theirs}”`));
+    if (star.at) card.append(row("when", fuzzyDate(star.at)));
+    if (pinned === star.id) {
+      const go = el("button", "let-go", "let it go");
+      twoStep(go, "let this light go?", () => {
+        send({ type: "let-go", id: star.id });
+        card.hidden = true;
+        pinned = undefined;
+      });
+      card.append(go);
+    }
+  } else {
+    card.append(el("p", "name", star.name), el("p", "memory", remembered[star.id] || star.plain));
     if (seen[star.id]) card.append(row("in your words", `“${seen[star.id]}”`));
     card.append(row("where you started", star.view));
-  } else card.append(row("something you hold", star.view));
+  }
+  card.classList.toggle("pinned", pinned === star.id);
   card.hidden = false;
   const w = card.offsetWidth;
+  const h = card.offsetHeight;
   card.style.left = `${Math.min(innerWidth - w - 12, Math.max(12, at[0] - w / 2))}px`;
-  card.style.top = `${at[1] + 22}px`;
+  // Below the star, unless that would cover the monk's words: then above it.
+  const text = monkEl.getBoundingClientRect().top;
+  const below = at[1] + 22;
+  card.style.top = `${below + h > text && at[1] - 22 - h > 8 ? at[1] - 22 - h : below}px`;
 }
 
 $("sky").addEventListener("pointermove", (e) => showCard(e.clientX, e.clientY));
-$("sky").addEventListener("pointerdown", (e) => showCard(e.clientX, e.clientY));
-$("sky").addEventListener("pointerleave", () => (card.hidden = true));
+$("sky").addEventListener("click", (e) => showCard(e.clientX, e.clientY, true));
+$("sky").addEventListener("pointerleave", () => !pinned && (card.hidden = true));
 
 // Step out of the room when the page isn't in front: sound fades, the voice and the
 // words pause, and both pick up where they were on return.

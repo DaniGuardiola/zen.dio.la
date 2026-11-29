@@ -2,7 +2,8 @@
  * zen companion: runs locally, serves the monk to the zen web page over a
  * loopback WebSocket. The page may be zen.dio.la or the copy served here.
  */
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { sky } from "./curriculum.ts";
@@ -10,8 +11,14 @@ import { backfill, rememberOld } from "./backfill.ts";
 import { Monk, MODELS, DEFAULT_MODEL, claudeCli, type MonkEvent } from "./monk.ts";
 import { load, reset, rewind, type Sitting } from "./state.ts";
 import { DEFAULT_VOICE, Voice, stopSidecar, voices } from "./voice.ts";
-import { readiness, stopFetch, voiceGone } from "./prepare.ts";
-import { exportSitting, importSitting } from "./transfer.ts";
+import { monkStatus, readiness, sleepVoice, stopFetch, voiceGone, voiceStatus } from "./prepare.ts";
+import { exportAll, importAny, dropSessions } from "./transfer.ts";
+import { pathRoom } from "./path.ts";
+import {
+  currentVisit, forget, letGo, letVisitGo, loadOpen, loadVisit, openRoom, openSky, resetOpen, rewindVisit, saveOpen,
+  type OpenState, type Visit,
+} from "./open.ts";
+import { summarizeAll } from "./summarize.ts";
 import pkg from "../package.json" with { type: "json" };
 
 const PORT = Number(process.env.ZEN_PORT ?? 47470);
@@ -40,10 +47,26 @@ const cors = (origin: string | null): Record<string, string> =>
 const ours = (req: Request, origin: string | null) =>
   origin ? ALLOWED.includes(origin) : req.headers.get("sec-fetch-site") === "same-origin";
 
-type Conn = { model: string; voiceId: string; monk?: Monk; voice?: Voice; heard?: string; muteTurn?: number; flushed?: number; chain: Promise<unknown> };
+type Conn = {
+  model: string;
+  voiceId: string;
+  room: "path" | "open";
+  write: boolean; // they'll write rather than speak
+  fromPath: boolean; // came to the open room straight from the end of the path
+  visit?: Visit; // open room: this visit
+  monk?: Monk;
+  voice?: Voice;
+  heard?: string;
+  muteTurn?: number;
+  flushed?: number;
+  /** Sitting in silence together (open room), until this time. */
+  sitUntil?: number;
+  chain: Promise<unknown>;
+};
 type WS = ServerWebSocket<Conn>;
 
 let sitting: Sitting = load();
+let open: OpenState = loadOpen();
 await backfill(sitting);
 rememberOld(sitting, claudeCli()); // in the background; the page picks it up on next load
 let active: WS | undefined; // one sitting at a time
@@ -51,13 +74,37 @@ let active: WS | undefined; // one sitting at a time
 // zen.app asks, so it doesn't open a second page on first launch.
 let watchedAt = 0;
 
+/** What zen is doing now, in a few words the menu bar can show. */
+function state() {
+  const voice = voiceStatus();
+  const monk = monkStatus();
+  const room = active?.data.room ?? null;
+  return {
+    sitting: !!active,
+    room,
+    lights: room === "open" ? open.stars.length : sitting.order.length,
+    voice: voice.state,
+    done: voice.done,
+    total: voice.total,
+    monk: monk.state,
+    needs:
+      monk.state === "needed"
+        ? /sign/i.test(monk.message ?? "") ? "Sign in to Claude" : "Needs Claude Code"
+        : voice.state === "error"
+          ? "The voice couldn't start"
+          : undefined,
+  };
+}
+
 function send(ws: WS, msg: object) {
   ws.send(JSON.stringify(msg));
 }
 
 function hello(ws: WS) {
+  if (ws.data.room === "open") return helloOpen(ws);
   send(ws, {
     type: "hello",
+    room: "path",
     version: pkg.version,
     sky: sky(),
     noticed: Object.keys(sitting.noticed),
@@ -74,10 +121,41 @@ function hello(ws: WS) {
   });
 }
 
+/** The open room: their sky, what the monk remembers, earlier visits, this visit so far. */
+function helloOpen(ws: WS) {
+  const v = (ws.data.visit ??= currentVisit(open));
+  send(ws, {
+    type: "hello",
+    room: "open",
+    version: pkg.version,
+    sky: [],
+    open: {
+      ...openSky(open),
+      memories: open.memories.filter((m) => !m.resolvedBy),
+      visits: open.visits.filter((x) => x.id !== v.id && x.lines > 0).map(({ id, start, summary }) => ({ id, start, summary })),
+      path: sitting.silence ? sitting.order.length : 0, // the path, if walked, is a small ring of lights
+    },
+    noticed: [],
+    dissolved: [],
+    silence: false,
+    transcript: v.transcript,
+    checkpoints: v.checkpoints.map((c) => c.lines),
+  });
+}
+
 function startMonk(ws: WS) {
   const c = ws.data;
-  c.monk = new Monk(sitting, (e: MonkEvent) => {
+  const room =
+    c.room === "open"
+      ? openRoom(open, (c.visit ??= currentVisit(open)), {
+          write: c.write,
+          fromPath: c.fromPath ? sitting : undefined,
+          prepare: () => summarizeAll(open, c.visit?.id),
+        })
+      : pathRoom(sitting, { write: c.write });
+  c.monk = new Monk(room, (e: MonkEvent) => {
     send(ws, e);
+    if (e.type === "sit") c.sitUntil = Date.now() + e.minutes * 60_000 + 120_000; // (+ the instruction still playing)
     const v = c.voice;
     if (!v) return;
     if (e.type === "turn") v.newTurn();
@@ -90,9 +168,29 @@ function startMonk(ws: WS) {
   c.monk.start();
 }
 
-function say(ws: WS, text: string, heard?: string) {
+function say(ws: WS, text: string, heard?: string, hidden = false) {
   const c = ws.data;
-  c.chain = c.chain.then(() => c.monk?.say(text, { heard }));
+  c.chain = c.chain.then(() => c.monk?.say(text, { heard, hidden }));
+}
+
+/**
+ * Words during a silent sit: a cough or an "mm" is part of sitting; real words end it.
+ * Returns whether to pass them to the monk.
+ */
+function sitting_(ws: WS, text: string) {
+  const c = ws.data;
+  if (!c.sitUntil || Date.now() > c.sitUntil) return true;
+  if ((text.match(/[\p{L}']+/gu) ?? []).length < 4) return false;
+  c.sitUntil = undefined;
+  send(ws, { type: "sit-end" });
+  return true;
+}
+
+/** Leave the conversation as it is (to start it again, elsewhere or changed). */
+function stopMonk(ws: WS) {
+  ws.data.monk?.close();
+  ws.data.monk = undefined;
+  ws.data.voice?.cancel();
 }
 
 const server = Bun.serve<Conn>({
@@ -117,6 +215,9 @@ const server = Bun.serve<Conn>({
           install: INSTALL,
           watched: Date.now() - watchedAt < 8000,
           sitting: { lines: sitting.transcript.length, lights: sitting.order.length, silence: sitting.silence },
+          open: { visits: open.visits.filter((v) => v.lines > 0).length, lights: open.stars.length, last: open.visits.at(-1)?.last },
+          // What zen is doing now, for the menu bar.
+          state: state(),
         },
         { headers: cors(origin) },
       );
@@ -130,34 +231,59 @@ const server = Bun.serve<Conn>({
     if (url.pathname === "/ws") {
       // Browsers always send Origin; only our own pages may sit with the monk.
       if (!origin || !ALLOWED.includes(origin)) return new Response("forbidden", { status: 403 });
-      const wanted = url.searchParams.get("model") ?? "";
-      const model = MODELS.some((m) => m.id === wanted) ? wanted : DEFAULT_MODEL;
-      const wantedVoice = url.searchParams.get("voice") ?? "";
-      const voiceId = voices().some((v) => v.id === wantedVoice) ? wantedVoice : DEFAULT_VOICE;
-      return srv.upgrade(req, { data: { model, voiceId, chain: Promise.resolve() } }) ? undefined : new Response("upgrade failed", { status: 400 });
+      const q = url.searchParams;
+      const model = MODELS.some((m) => m.id === q.get("model")) ? q.get("model")! : DEFAULT_MODEL;
+      const voiceId = voices().some((v) => v.id === q.get("voice")) ? q.get("voice")! : DEFAULT_VOICE;
+      const data: Conn = {
+        model,
+        voiceId,
+        room: q.get("room") === "open" ? "open" : "path",
+        write: q.get("mode") === "write",
+        fromPath: q.get("from") === "path",
+        chain: Promise.resolve(),
+      };
+      return srv.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
+    }
+
+    // Claude Code missing or signed out: open Terminal with what fixes it, ready to run.
+    if (url.pathname === "/terminal" && req.method === "POST") {
+      if (!origin || !ALLOWED.includes(origin)) return new Response("forbidden", { status: 403 });
+      const cli = claudeCli();
+      const script = cli
+        ? `#!/bin/sh\nclear\necho "Sign in to Claude, then go back to the zen page."\necho\nexec "${cli}"\n`
+        : `#!/bin/sh\nclear\necho "Installing Claude Code. Once it's done, sign in with your Claude account, then go back to the zen page."\necho\ncurl -fsSL https://claude.ai/install.sh | bash && exec "$HOME/.local/bin/claude"\n`;
+      const file = join(tmpdir(), "zen-claude.command");
+      writeFileSync(file, script, { mode: 0o755 });
+      const ok = (await Bun.spawn(["open", "-a", "Terminal", file]).exited) === 0;
+      return Response.json({ ok }, { status: ok ? 200 : 500, headers: cors(origin) });
+    }
+
+    // The menu bar: put the voice to sleep now (it frees its memory; it wakes on its own when needed).
+    if (url.pathname === "/sleep" && req.method === "POST") {
+      if (origin && !ALLOWED.includes(origin)) return new Response("forbidden", { status: 403 });
+      sleepVoice();
+      return Response.json({ ok: true }, { headers: cors(origin) });
     }
 
     // Save the sitting to a file / open a saved one (the page offers both, and drag and drop).
     if (url.pathname === "/export") {
       if (!ours(req, origin)) return new Response("forbidden", { status: 403 });
-      return Response.json(exportSitting(sitting), { headers: cors(origin) });
+      return Response.json(exportAll(sitting, open), { headers: cors(origin) });
     }
 
     if (url.pathname === "/import" && req.method === "POST") {
       if (!ours(req, origin)) return new Response("forbidden", { status: 403 });
       try {
-        const next = importSitting(await req.json(), sitting);
+        const next = importAny(await req.json(), sitting, open);
+        if (active) stopMonk(active);
+        sitting = next.sitting;
+        open = next.open;
         if (active) {
-          active.data.monk?.close();
-          active.data.monk = undefined;
-          active.data.voice?.cancel();
-        }
-        sitting = next;
-        if (active) {
+          active.data.visit = undefined;
           hello(active);
           startMonk(active);
         }
-        return Response.json({ ok: true, lines: sitting.transcript.length }, { headers: cors(origin) });
+        return Response.json({ ok: true, lines: sitting.transcript.length, room: next.room }, { headers: cors(origin) });
       } catch (e) {
         return Response.json({ ok: false, error: (e as Error).message }, { status: 400, headers: cors(origin) });
       }
@@ -208,7 +334,8 @@ const server = Bun.serve<Conn>({
       const m = JSON.parse(raw);
       switch (m.type) {
         case "say": // text mode; `heard` is how much of the reply was revealed
-          return say(ws, String(m.text), m.heard);
+          if (sitting_(ws, String(m.text))) say(ws, String(m.text), m.heard);
+          return;
         case "voice":
           if (m.on && !c.voice) {
             send(ws, { type: "voice", state: "loading" });
@@ -217,7 +344,7 @@ const server = Bun.serve<Conn>({
               (text) => {
                 const heard = c.heard;
                 c.heard = undefined;
-                say(ws, text, heard);
+                if (sitting_(ws, text)) say(ws, text, heard);
               },
               () => {
                 // Visitor started talking over the monk: stop feeding TTS for this turn.
@@ -226,10 +353,12 @@ const server = Bun.serve<Conn>({
               c.voiceId,
             );
             try {
+              c.voice = v; // (set now: if the page goes while the voice wakes, closing it still lets it sleep)
               await v.connect();
-              c.voice = v;
+              if (c.voice !== v) return v.close(); // turned off, or gone, while it woke
               send(ws, { type: "voice", state: "on" });
             } catch (e) {
+              if (c.voice === v) c.voice = undefined;
               voiceGone();
               send(ws, { type: "voice", state: "error", message: String((e as Error).message) });
             }
@@ -246,20 +375,75 @@ const server = Bun.serve<Conn>({
           return;
         case "rewind": {
           // Return to just after a monk reply: the conversation forks from there.
-          c.monk?.close();
-          c.monk = undefined;
-          c.voice?.cancel();
-          if (!rewind(sitting, Number(m.lines))) send(ws, { type: "error", message: "nothing to return to there" });
+          stopMonk(ws);
+          const ok = c.room === "open" ? rewindVisit(open, c.visit!, Number(m.lines)) : rewind(sitting, Number(m.lines));
+          if (!ok) send(ws, { type: "error", message: "nothing to return to there" });
           hello(ws);
           startMonk(ws);
           return;
         }
-        case "reset":
-          c.monk?.close();
+        case "reset": // the path: begin again
+          if (c.room !== "path") return;
+          stopMonk(ws);
           sitting = reset();
           hello(ws);
           startMonk(ws);
           return;
+        case "voice-id": // a different voice for the monk, from now on
+          if (!voices().some((v) => v.id === m.id)) return;
+          c.voiceId = m.id;
+          c.voice?.setVoice(m.id);
+          return;
+        // --- the open room ---
+        case "forget": {
+          if (c.room !== "open") return;
+          if (m.id === "all") {
+            // Everything: memories, sky, every visit and its conversations.
+            stopMonk(ws);
+            const sessions = open.visits.flatMap((x) => letVisitGo(open, x.id));
+            dropSessions(sessions);
+            open = resetOpen();
+            c.visit = undefined;
+            hello(ws);
+            startMonk(ws);
+            return;
+          }
+          if (forget(open, String(m.id))) {
+            saveOpen(open);
+            send(ws, { type: "forgot", id: m.id });
+            // The monk already read its memories this visit: tell it, quietly.
+            c.monk?.room.kind === "open" && c.monk.note(`[the visitor asked you to forget this, and it is forgotten: don't bring it up again]`);
+          }
+          return;
+        }
+        case "let-go":
+          if (c.room === "open" && letGo(open, String(m.id))) send(ws, { type: "let-go", id: m.id });
+          return;
+        case "let-visit-go": {
+          if (c.room !== "open" || m.id === c.visit?.id) return;
+          dropSessions(letVisitGo(open, String(m.id)));
+          send(ws, { type: "visit-gone", id: m.id });
+          return;
+        }
+        case "visit": {
+          // An earlier visit, to read back.
+          const v = c.room === "open" && open.visits.some((x) => x.id === m.id) ? loadVisit(String(m.id)) : undefined;
+          send(ws, { type: "visit", id: m.id, transcript: v?.transcript ?? [] });
+          return;
+        }
+        case "sat": {
+          // The silent sit is over: tell the monk how it went.
+          if (!c.sitUntil) return;
+          c.sitUntil = undefined;
+          const min = Math.max(1, Math.round(Number(m.minutes) || 0));
+          const words = typeof m.words === "string" && m.words.trim() ? m.words.trim() : "";
+          const note =
+            m.ended === "visitor"
+              ? `[they ended the sit after ${min} minute${min > 1 ? "s" : ""}${words ? `, saying: "${words}"` : ""}]`
+              : `[the sit ended after ${min} minute${min > 1 ? "s" : ""}; they stayed silent]`;
+          say(ws, note, undefined, true);
+          return;
+        }
       }
     },
     close(ws) {

@@ -5,3 +5,4 @@ __pycache__/
 *.log
 .wrangler/
 .DS_Store
+.claude/

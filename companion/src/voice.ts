@@ -240,6 +240,11 @@ export class Voice {
     open--;
   }
 
+  /** Sound like someone else from the next sentence on. */
+  setVoice(id: string) {
+    this.voice = id;
+  }
+
   mic(pcm: Buffer) {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(pcm);
   }

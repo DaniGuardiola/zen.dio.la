@@ -19,10 +19,11 @@
     <div id="star-card" hidden></div>
 
     <main id="room" hidden>
+      <div id="think" aria-hidden="true"><i></i></div>
       <div id="monk" aria-live="polite"></div>
       <div id="you"></div>
       <form id="say" autocomplete="off">
-        <input id="words" aria-label="write" spellcheck="false" placeholder="or write" />
+        <input id="words" aria-label="write" spellcheck="false" placeholder="write" />
       </form>
       <button id="mic" type="button" aria-label="voice" data-tip="speak" data-tip-at="top"><span></span></button>
       <button id="full" type="button" aria-label="fullscreen" data-tip="fullscreen" data-tip-at="right" hidden>
@@ -34,6 +35,9 @@
         <div id="lines"></div>
       </aside>
     </main>
+
+    <button id="stay" type="button" hidden>stay, if you like</button>
+    <button id="sit-end" type="button" hidden>end the sit</button>
 
     <section id="gate" hidden>
       <p class="lead">the room is dark.</p>
