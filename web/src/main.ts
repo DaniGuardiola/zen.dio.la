@@ -135,7 +135,7 @@ const NOT_MAC = `
 const NOT_OPEN = `
   <p>An old Zen monk is here. Ready to talk?</p>
   <a class="primary" id="open-zen" href="zen://open">open zen</a>
-  <p class="fine">not installed? <a class="quiet" id="download" href="${DMG}">download zen for Mac</a></p>`;
+  <p class="fine">not installed? <button type="button" class="quiet" id="to-setup">set up zen for Mac</button></p>`;
 
 let watching: number | undefined;
 
@@ -195,6 +195,10 @@ function install(state: "new" | "closed" = known() ? "closed" : "new") {
   });
   document.getElementById("have-it")?.addEventListener("click", openIt);
   document.getElementById("open-zen")?.addEventListener("click", openIt);
+  document.getElementById("to-setup")?.addEventListener("click", () => {
+    install("new");
+    document.querySelector<HTMLDetailsElement>("#gate details.setup")?.setAttribute("open", "");
+  });
   if (state !== "new") watch();
 }
 

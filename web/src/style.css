@@ -485,8 +485,13 @@ button {
   max-width: 22rem;
 }
 
-#gate .fine a.quiet {
-  font-size: inherit;
+#gate .fine a.quiet,
+#gate .fine button.quiet {
+  padding: 0;
+  font: inherit;
+  color: var(--dim);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 #gate a.primary {
