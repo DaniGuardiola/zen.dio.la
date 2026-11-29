@@ -509,7 +509,7 @@ let youAt = 0; // when the visitor's words last appeared
 
 setInterval(() => {
   // Their words stay until the monk has finished answering them, then fade.
-  if (youEl.style.opacity === "1" && quiet() && !stale && performance.now() - youAt > 2500 && document.activeElement !== input) youEl.style.opacity = "0";
+  if (youEl.style.opacity === "1" && quiet() && !stale && performance.now() - youAt > 2500) youEl.style.opacity = "0";
   if (shown >= reply.length || !present) return;
   if (player.playing) lastAudio = performance.now();
   // In voice mode the words follow the voice, unless the voice has gone quiet for a while

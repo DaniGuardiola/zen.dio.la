@@ -50,7 +50,7 @@ async function visit(n: number, log: object[]) {
   const s = loadOpen();
   const v: Visit = currentVisit(s);
   const events: MonkEvent[] = [];
-  let sitPending = false;
+  let sitPending = 0;
   let resolveDone: (() => void) | undefined;
   const monk = new Monk(
     openRoom(s, v, { prepare: () => summarizeAll(s, v.id) }),
@@ -58,7 +58,7 @@ async function visit(n: number, log: object[]) {
       if (e.type !== "delta") events.push(e);
       if (e.type === "done") resolveDone?.();
       // A silent sit: pretend it went by, the way the page would report it.
-      if (e.type === "sit") (sitPending = true), setTimeout(() => monk.say(`[the sit ended after ${e.minutes} minutes; they stayed silent]`, { hidden: true }), 4000);
+      if (e.type === "sit") sitPending = e.minutes;
     },
     process.env.ZEN_MODEL ?? "claude-opus-5-5",
   );
@@ -78,8 +78,11 @@ async function visit(n: number, log: object[]) {
     await done;
     // After a sit is called, the "sit ended" note brings one more reply.
     if (sitPending) {
-      sitPending = false;
-      await turn();
+      const min = sitPending;
+      sitPending = 0;
+      done = turn();
+      await monk.say(`[the sit ended after ${min} minutes; they stayed silent]`, { hidden: true });
+      await done;
     }
     timings.push(Date.now() - t0);
     if (events.some((e) => e.type === "bow")) break;

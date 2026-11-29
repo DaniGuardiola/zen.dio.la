@@ -8,6 +8,16 @@ When you see through a view, a point of light appears in the dark, joined to the
 it grew from. At the end the lights gather into an ensō and go out: the raft is left at
 the shore, and even emptiness is let go.
 
+Or just talk. In **the open room** there is no game and no end: bring the monk a belief, a
+worry, a question about Buddhism or about practice, a bad day, or nothing at all. He meets
+it the Zen way (plain, direct, sometimes funny, never mystical), takes your beliefs apart
+with you when you want that, teaches when you ask, and can sit with you in silence for a
+few minutes. He remembers you between visits (you see each thing he keeps, and can make him
+forget it), and when you see through something in your own words, a light joins your own
+constellation, which grows over weeks. Teachings come from a library of verified sources
+(early suttas, Madhyamaka, Chan and Zen records); he names a text only when the library
+supports it, and says "I don't know" otherwise.
+
 Text or voice. Voice is fully local (speech recognition and synthesis on your Mac); the
 monk itself is Claude.
 
@@ -35,12 +45,23 @@ opens the room. Logs: hold ⌥ in the menu for "Show Logs" (`~/Library/Logs/zen/
 The page finds zen by itself once it runs, then gets everything ready on a dark screen
 before you sit: it checks Claude is signed in, installs the voice and downloads its models
 (about 4.7 GB, first time only, with progress), wakes it, and asks for the microphone.
-Then: **sit**. Options (speak or write, model, voice) wait behind "customize".
+Then: **sit** (the path), or quietly underneath, **or just talk** (the open room). "write
+instead" sits without the microphone; while the voice is still downloading the first time,
+"write while the voice arrives" lets you start right away. The voice and the mind (Opus,
+Sonnet, Haiku) are in the ··· panel. The voice sleeps when nobody has used it for a few
+minutes (it holds about 4 GB awake) and wakes in a few seconds when you sit.
 
-**Saving a sitting.** "save this sitting" (in the ··· panel) writes a `.zen` file with the
-conversation, the lights, and the monk's memory of it. Open it again from the ··· panel or
-"customize", or drop it anywhere on the page, to carry on later or on another Mac. The
-sitting it replaces is kept in `~/Library/Application Support/zen/backups/`.
+**Saving.** "save" (in the ··· panel) writes a `.zen` file with both rooms: the conversations,
+the lights, what the monk remembers, and his memory of each conversation. Open it from the
+··· panel or drop it anywhere on the page, to carry on later or on another Mac. What it
+replaces is kept in `~/Library/Application Support/zen/backups/`.
+
+**The open room's memory** lives in `~/Library/Application Support/zen/open/`: `open.json`
+(what the monk remembers, the constellation, a summary of each visit) and `visits/`. Each
+visit is its own Claude conversation, opened with a short note of what he remembers; a visit
+ends after three hours away or overnight. "forget" (next to a memory), "let this go" (an
+earlier visit) and "forget everything" are in the ··· panel. Evals: `companion/eval/open.ts`
+plays scripted visitors against the real monk.
 
 ## Run it (development)
 
