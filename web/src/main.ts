@@ -142,9 +142,12 @@ let watching: number | undefined;
 function watch() {
   clearInterval(watching);
   watching = setInterval(async () => {
-    if ($("gate").hidden || !(await health(true))) return;
-    clearInterval(watching);
-    enter();
+    if ($("gate").hidden) return;
+    // It answers: go in. The browser was told no: enter() says how to undo that.
+    if ((await health(true)) || (!LOCAL && (await loopbackPermission()) === "denied")) {
+      clearInterval(watching);
+      enter();
+    }
   }, 2000) as unknown as number;
 }
 
@@ -167,21 +170,29 @@ function downloaded() {
   watch();
 }
 
+/** "already installed? open it": the link opens zen; this screen stays and waits for it. */
+let opening = 0;
+function openIt() {
+  const g = ++opening;
+  reaching();
+  watch();
+  setTimeout(() => {
+    const note = document.getElementById("reaching");
+    if (g === opening && note && !$("gate").hidden) note.textContent = "zen hasn't answered yet. Not installed? Download it above.";
+  }, 15000);
+}
+
 /** No zen: offer it (or, for someone who has it, a way to open it). */
 function install(state: "new" | "closed" = known() ? "closed" : "new") {
   if (state === "new" && !MAC && !LOCAL) return gate(NOT_MAC);
   gate(state === "closed" ? NOT_OPEN : LANDING);
   document.getElementById("download")?.addEventListener("click", () => setTimeout(downloaded, 300));
-  // "already have it": the click opens zen, and lets the page ask to reach it.
   document.getElementById("brew-show")?.addEventListener("click", (e) => {
     const code = $("brew");
     code.hidden = !code.hidden;
     (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(!code.hidden));
   });
-  document.getElementById("have-it")?.addEventListener("click", () => {
-    reaching();
-    setTimeout(() => enter(), 400);
-  });
+  document.getElementById("have-it")?.addEventListener("click", openIt);
   if (state !== "new") watch();
 }
 
