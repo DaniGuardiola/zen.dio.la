@@ -103,7 +103,7 @@ async function loopbackPermission(): Promise<string> {
 /** Has this browser ever found zen? Then "no answer" means zen isn't open, not missing. */
 const known = () => store.get("zen:known") === "1";
 
-/** A screen before the room. `lead`: "the room is dark." above it (the first and last screens). */
+/** A screen before the room. `lead`: "come in." above it (the first and last screens). */
 function gate(html: string, lead = true) {
   $("room").hidden = true;
   $("gate").hidden = false;
@@ -114,14 +114,14 @@ function gate(html: string, lead = true) {
 const HOMEBREW = `<details class="brew"><summary>or with Homebrew</summary><code>brew install --cask daniguardiola/tap/zen-dio-la</code></details>`;
 
 const LANDING = `
-  <p>An old monk sits here. Bring him what you believe, or whatever is on your mind.</p>
+  <p>An old Zen monk is here. Ready to talk?</p>
   <a class="primary" id="download" href="${DMG}">download for Mac</a>
   <p class="fine">for Apple Silicon Macs · it uses your Claude account</p>
   <a class="quiet" id="have-it" href="zen://open">already have zen? open it</a>
   ${HOMEBREW}`;
 
 const NOT_MAC = `
-  <p>An old monk sits here. Bring him what you believe, or whatever is on your mind.</p>
+  <p>An old Zen monk is here. Ready to talk?</p>
   <p class="fine">zen sits on a Mac. Come back from one.</p>`;
 
 const OPEN_IT = `
