@@ -2,8 +2,8 @@
 # The token follows the tap (extend-computer, igor-computer) and can't be "zen": Homebrew's own
 # cask "zen" is Zen Browser, and casks share one Caskroom by token.
 cask "zen-dio-la" do
-  version "0.5.0"
-  sha256 "305fb531c24e314ab6504ae4d5baaeb0fad847ce245dacebfb09b17b5d0ec84c"
+  version "0.5.1"
+  sha256 "6a09574087d13bb853c205e6096cf935ab4280a701020a3cae5ce68a882623aa"
 
   url "https://github.com/DaniGuardiola/zen.dio.la/releases/download/v#{version}/zen.dmg"
   name "zen"
