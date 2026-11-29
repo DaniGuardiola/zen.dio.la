@@ -418,25 +418,6 @@ button {
   text-underline-offset: 3px;
 }
 
-#gate details.brew {
-  color: var(--dim);
-  font-size: 1rem;
-}
-
-#gate details.brew summary {
-  cursor: pointer;
-  list-style: none;
-  font-style: italic;
-}
-
-#gate details.brew summary::-webkit-details-marker {
-  display: none;
-}
-
-#gate details.brew[open] summary {
-  color: var(--ink);
-}
-
 /* The first screen: one way in; how to get zen only once asked for. */
 #gate details.setup {
   display: flex;
@@ -468,16 +449,38 @@ button {
   animation: appear 0.8s ease;
 }
 
-#gate details.setup > a.primary {
-  margin-top: 0.4rem;
-}
-
-#gate details.setup > .fine {
+/* The download, and Homebrew beside it (beneath, on a narrow screen). */
+#gate details.setup > .get {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.4rem 1.2rem;
   margin: 0.4rem 0 1rem;
 }
 
-#gate details.setup > details.brew {
-  margin-bottom: 1rem;
+#gate .get .dl {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+#gate .get a.primary {
+  margin-top: 0;
+}
+
+#gate .get #brew-show {
+  padding: 0.6rem 0;
+}
+
+#gate details.setup > code {
+  margin: 0 auto 1rem;
+  animation: appear 0.6s ease;
+}
+
+#gate #brew-show[aria-expanded="true"] {
+  color: var(--ink);
 }
 
 #gate details.setup > #reaching {

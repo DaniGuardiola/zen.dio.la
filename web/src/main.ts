@@ -111,15 +111,20 @@ function gate(html: string, lead = true) {
   $("gate-body").innerHTML = html;
 }
 
-const HOMEBREW = `<details class="brew"><summary>or use Homebrew</summary><code>brew install --cask daniguardiola/tap/zen-dio-la</code></details>`;
+
 
 const LANDING = `
   <p>An old Zen monk is here. Ready to talk?</p>
   <details class="setup">
     <summary>set up zen</summary>
-    <a class="primary" id="download" href="${DMG}">download zen for Mac</a>
-    <p class="fine">Apple silicon</p>
-    ${HOMEBREW}
+    <div class="get">
+      <span class="dl">
+        <a class="primary" id="download" href="${DMG}">download zen for Mac</a>
+        <small class="fine">Apple silicon</small>
+      </span>
+      <button type="button" class="link" id="brew-show" aria-expanded="false">or use Homebrew</button>
+    </div>
+    <code id="brew" hidden>brew install --cask daniguardiola/tap/zen-dio-la</code>
     <a class="quiet" id="have-it" href="zen://open">already installed? open it</a>
   </details>`;
 
@@ -170,6 +175,11 @@ function install(state: "new" | "closed" = known() ? "closed" : "new") {
   gate(state === "closed" ? NOT_OPEN : LANDING);
   document.getElementById("download")?.addEventListener("click", () => setTimeout(downloaded, 300));
   // "already have it": the click opens zen, and lets the page ask to reach it.
+  document.getElementById("brew-show")?.addEventListener("click", (e) => {
+    const code = $("brew");
+    code.hidden = !code.hidden;
+    (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(!code.hidden));
+  });
   document.getElementById("have-it")?.addEventListener("click", () => {
     reaching();
     setTimeout(() => enter(), 400);
