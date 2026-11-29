@@ -124,12 +124,6 @@ const NOT_MAC = `
   <p>An old Zen monk is here. Ready to talk?</p>
   <p class="fine">zen sits on a Mac. Come back from one.</p>`;
 
-const OPEN_IT = `
-  <p>Open <b>zen.dmg</b> and drag zen into Applications. Then open zen.</p>
-  <p class="fine">If your browser asks to reach devices on your network, allow it: that's this page finding zen on your Mac.</p>
-  <p class="fine waiting">the room opens by itself once zen is running</p>
-  <a class="quiet" href="${DMG}">download again</a>`;
-
 const NOT_OPEN = `
   <p>zen isn't open on this Mac.</p>
   <a class="primary" id="open-zen" href="zen://open">open zen</a>
@@ -148,11 +142,31 @@ function watch() {
   }, 2000) as unknown as number;
 }
 
+/** The download has started: the same screen says what's next, and waits for zen. */
+function downloaded() {
+  const link = document.getElementById("download");
+  if (!link || link.dataset.done) return; // clicked again: it just downloads again
+  link.dataset.done = "1";
+  link.textContent = "downloaded";
+  document.getElementById("have-it")?.remove();
+  document.querySelector("#gate details.brew")?.remove();
+  const fine = $("gate-body").querySelector<HTMLElement>(".fine");
+  if (fine) {
+    fine.textContent = "open zen.dmg, drag zen into Applications, then open it";
+    fine.insertAdjacentHTML(
+      "afterend",
+      `<p class="fine">if your browser asks to reach devices on your network, allow it: that's how this page finds zen</p>
+       <p class="fine waiting">the room opens by itself once zen is running</p>`,
+    );
+  }
+  watch();
+}
+
 /** No zen: offer it (or, for someone who has it, a way to open it). */
-function install(state: "new" | "downloaded" | "closed" = known() ? "closed" : "new") {
+function install(state: "new" | "closed" = known() ? "closed" : "new") {
   if (state === "new" && !MAC && !LOCAL) return gate(NOT_MAC);
-  gate(state === "downloaded" ? OPEN_IT : state === "closed" ? NOT_OPEN : LANDING);
-  document.getElementById("download")?.addEventListener("click", () => setTimeout(() => install("downloaded"), 300));
+  gate(state === "closed" ? NOT_OPEN : LANDING);
+  document.getElementById("download")?.addEventListener("click", () => setTimeout(downloaded, 300));
   // "already have it": the click opens zen, and lets the page ask to reach it.
   document.getElementById("have-it")?.addEventListener("click", () => setTimeout(() => enter(), 400));
   if (state !== "new") watch();
