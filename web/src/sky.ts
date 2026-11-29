@@ -232,7 +232,7 @@ export class Sky {
       if (s.target === 1 && s.name) {
         s.label += (1 - s.label) * (1 - Math.exp(-dt * 0.4));
         ctx.fillStyle = `rgba(233,228,216,${(this.open ? 0.62 : 0.7) * s.label * (1 - sil)})`;
-        ctx.font = "italic 400 16px 'Cormorant Garamond', Georgia, serif";
+        ctx.font = "italic 300 15px 'Spectral', Georgia, serif";
         ctx.textAlign = "center";
         ctx.fillText(s.name, x, y + 22);
       }
