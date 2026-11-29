@@ -7,7 +7,7 @@ cask "zen-dio-la" do
 
   url "https://github.com/DaniGuardiola/zen.dio.la/releases/download/v#{version}/zen.dmg"
   name "zen"
-  desc "Quiet conversation with a Madhyamaka monk, by voice or text"
+  desc "Quiet conversations with an old Zen monk, by voice or text"
   homepage "https://zen.dio.la/"
 
   livecheck do
